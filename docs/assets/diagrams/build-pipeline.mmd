@@ -1,0 +1,9 @@
+flowchart TD
+  Src["Source tree and pinned libraries"] --> Build["build.sh"]
+  Src --> Test["test.sh"]
+  Src --> Gate["v1-compile.sh"]
+  Build --> Jar["Desktop JAR and rule packs"]
+  Test --> Core["Core and UI tests"]
+  Core --> V1["V1 and offline tests"]
+  Gate --> Boundary["Dependency and class checks"]
+  class Jar focus

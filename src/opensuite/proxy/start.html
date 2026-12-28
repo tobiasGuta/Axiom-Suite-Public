@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Axiom Suite</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#080f20;color:#ecf2ff;font:16px/1.55 system-ui,sans-serif}
+main,footer{width:min(1160px,89%);margin:auto}
+.hero{isolation:isolate;position:relative;overflow:hidden;background:#030a20;border-bottom:1px solid #23314c}
+.hero:before{content:"";position:absolute;inset:0;z-index:-1;background:linear-gradient(90deg,#030a20 30%,transparent 58%),linear-gradient(270deg,#030a20,transparent 6%),url(/prism.png) right center/auto 116% no-repeat;width:min(100%,1180px);margin:auto}
+.intro{width:min(1160px,89%);margin:auto;padding:clamp(54px,9vh,112px) 0}
+h1{display:flex;gap:.33em;align-items:center;font-size:clamp(36px,5vw,70px);letter-spacing:-.045em;line-height:1.14;margin:0}
+h1 svg{width:.9em;height:.9em}
+.intro p{font-size:clamp(17px,1.5vw,21px);max-width:min(43%,38ch);color:#c0cde7;margin:24px 0 30px}
+a{color:#90dafe;text-decoration:none}
+a:hover{text-decoration:underline}
+a:focus-visible{outline:3px solid #bca1ff;outline-offset:5px}
+.primary{display:inline-block;padding:12px 20px;background:#9ee6ff;color:#09162c;border-radius:7px;font-weight:650}
+.primary:hover{background:#c1f2ff;text-decoration:none}
+main{display:grid;grid-template-columns:repeat(4,1fr);gap:4%;padding:48px 0}
+section{display:flex;flex-direction:column}
+h2{margin:0;font-size:19px;font-weight:630;letter-spacing:-.02em}
+section p{margin:10px 0 21px;flex:1;color:#a7b8d5;font-size:15px}
+section a{font-weight:560;font-size:15px;align-self:flex-start}
+footer{border-top:1px solid #25334c;padding:23px 0 32px;font-size:14px;color:#9baccc;display:flex;flex-wrap:wrap;justify-content:space-between;gap:16px}
+footer a+ a{margin-left:14px}
+@media(max-width:960px){main{grid-template-columns:1fr 1fr;gap:34px}.intro{padding:44px 0}.intro p{max-width:48%}}
+@media(max-width:640px){.hero:before{background: url(/prism.png) 90% 0 / auto 208px no-repeat;mask-image:linear-gradient(black 95px,transparent 176px)}.intro{padding:160px 0 34px}.intro p{max-width:100%;margin:15px 0 22px}main{grid-template-columns:1fr;padding:30px 0}section p{margin-bottom:8px}}
+</style>
+</head>
+<body>
+<header class="hero"><div class="intro">
+<h1>{{mark}}Axiom Suite</h1>
+<p>Inspect browser traffic, review passive observations and keep the evidence you need in your project.</p>
+<a class="primary" href="/docs/">Open the handbook &rarr;</a>
+</div></header>
+<main>
+<section><h2>Getting started</h2><p>Follow one exchange from Proxy history to a saved review.</p>
+<a href="/docs/#guide-getting-started">Read the walkthrough &rarr;</a></section>
+<section><h2>Releases</h2><p>Check the release notes and available downloads for Axiom Suite.</p>
+<a href="{{project}}/releases">View releases &nearr;</a></section>
+<section><h2>Report a problem</h2><p>Describe what happened. Leave out cookies, credentials and private traffic.</p>
+<a href="{{project}}/issues">Open the issue tracker &nearr;</a></section>
+<section><h2>Source code</h2><p>Get the source for this version, including build scripts and tests.</p>
+<a href="{{source}}">Get the source code &nearr;</a></section>
+</main>
+<footer>
+<span>An independent fork of Open Suite. GNU AGPL v3.0, without warranty. <a href="/docs/#guide-origins">Credits</a></span>
+<span><a href="/cert/download">Axiom Suite CA certificate (DER)</a> <a href="/cert/pem">PEM</a></span>
+</footer>
+</body>
+</html>

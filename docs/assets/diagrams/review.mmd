@@ -1,0 +1,13 @@
+flowchart TD
+  Entry["Issue or bookmarked exchange"] --> Review["Review workspace"]
+  Review --> Notes["Notes, tags and queue"]
+  Review --> Proof["Exchanges and screenshots"]
+  Notes --> File["Full local project"]
+  Proof --> File
+  Review -->|Lead or inventory| Create["Create separate finding"]
+  Create --> Confirm["Review and confirm"]
+  Confirm --> Preview["Report selection and preview"]
+  Preview --> Location["Evidence location only"]
+  Preview --> Raw["Optional raw content"]
+  class Review,Preview focus
+  class Raw warn

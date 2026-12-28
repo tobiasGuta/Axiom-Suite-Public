@@ -1,0 +1,139 @@
+# Build the Linux AppImage, test it end to end, and keep it as a workflow
+# artifact.
+#
+# Run by hand only. Left as it is, it never touches a release. When the
+# maintainer names a release (a draft is fine) in the "release" box, the build
+# takes that name as its version and the tested file is attached to that
+# release, so nothing large is uploaded from the maintainer's own machine.
+# Nothing is attached if the test fails.
+
+name: Linux app
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Release tag to attach the file to (empty: keep it as a workflow artifact only)"
+        required: false
+        default: ""
+      commit:
+        description: "Commit SHA to build (empty: branch head)"
+        required: false
+        default: ""
+
+# Writing is needed only to attach the file to a release the maintainer named.
+permissions:
+  contents: write
+
+jobs:
+  appimage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # The app shows its version; for a release that is the release's name.
+      OPENSUITE_BUILD: ${{ inputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit || github.ref }}
+
+      - name: Fetch the pinned JDK and browser
+        run: ./fetch-jdk.sh && ./fetch-browser.sh
+
+      - name: Package the AppImage
+        run: ./package-appimage.sh
+
+      # The app needs a display, and its browser needs the sandbox this
+      # runner image withholds from unprivileged programs.
+      - name: Test the app end to end
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          Xvfb :99 -screen 0 1920x1080x24 >/dev/null 2>&1 &
+          sleep 2
+          DISPLAY=:99 tools/smoke-test-linux.sh
+
+      # Kept even when the test above fails, so the package can be looked at.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: opensuite-linux-x86_64
+          path: dist/opensuite-x86_64.appimage
+          retention-days: 14
+          compression-level: 0
+
+      - name: Attach to the release
+        if: inputs.release != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+        run: |
+          expected="$(gh release view "$RELEASE" --repo "$GITHUB_REPOSITORY" --json targetCommitish --jq '.targetCommitish')"
+          if [[ "$expected" =~ ^[0-9a-f]{40}$ ]] && [ "$(git rev-parse HEAD)" != "$expected" ]; then
+            echo "built commit $(git rev-parse HEAD) does not match release target $expected" >&2
+            exit 1
+          fi
+          gh release upload "$RELEASE" dist/opensuite-x86_64.appimage --repo "$GITHUB_REPOSITORY" --clobber
+          sha256sum dist/opensuite-x86_64.appimage | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # The same AppImage for 64-bit ARM Linux. It carries no browser (no Chromium
+  # snapshot is built for ARM64 Linux) and uses the system's Chromium and
+  # chromedriver. Like the x86_64 one, it is attached to a named release only
+  # once its test has passed.
+  appimage-arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env:
+      OPENSUITE_BUILD: ${{ inputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit || github.ref }}
+
+      - name: Fetch the pinned JDK
+        run: ./fetch-jdk.sh
+
+      - name: Package the AppImage
+        run: ./package-appimage.sh
+
+      # The ARM AppImage uses the system's browser, and this runner image has
+      # none, so the test installs one the way a user would: Google Chrome for
+      # ARM64 Linux and the chromedriver of the same version.
+      - name: Install a browser, its driver and a display for the test
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb
+          curl -fsSL -o "$RUNNER_TEMP/chrome.deb" https://dl.google.com/linux/direct/google-chrome-stable_current_arm64.deb
+          sudo apt-get install -y "$RUNNER_TEMP/chrome.deb"
+          v="$(google-chrome --version | grep -oE '[0-9]+(\.[0-9]+){3}')"
+          curl -fsSL -o "$RUNNER_TEMP/driver.zip" "https://storage.googleapis.com/chrome-for-testing-public/$v/linux-arm64/chromedriver-linux-arm64.zip"
+          unzip -q "$RUNNER_TEMP/driver.zip" -d "$RUNNER_TEMP"
+          sudo install "$RUNNER_TEMP/chromedriver-linux-arm64/chromedriver" /usr/local/bin/chromedriver
+
+      - name: Test the app end to end
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          Xvfb :99 -screen 0 1920x1080x24 >/dev/null 2>&1 &
+          sleep 2
+          DISPLAY=:99 tools/smoke-test-linux.sh dist/opensuite-aarch64.appimage
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: opensuite-linux-aarch64
+          path: dist/opensuite-aarch64.appimage
+          retention-days: 14
+          compression-level: 0
+
+      - name: Attach to the release
+        if: inputs.release != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+        run: |
+          expected="$(gh release view "$RELEASE" --repo "$GITHUB_REPOSITORY" --json targetCommitish --jq '.targetCommitish')"
+          if [[ "$expected" =~ ^[0-9a-f]{40}$ ]] && [ "$(git rev-parse HEAD)" != "$expected" ]; then
+            echo "built commit $(git rev-parse HEAD) does not match release target $expected" >&2
+            exit 1
+          fi
+          gh release upload "$RELEASE" dist/opensuite-aarch64.appimage --repo "$GITHUB_REPOSITORY" --clobber
+          sha256sum dist/opensuite-aarch64.appimage | tee -a "$GITHUB_STEP_SUMMARY"

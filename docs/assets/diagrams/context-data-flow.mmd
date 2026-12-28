@@ -1,0 +1,12 @@
+flowchart TD
+  Client["Browser or client"] <-->|"HTTP or upgraded connection"| Proxy["Proxy listener"]
+  Proxy <--> Server["Application"]
+  Proxy --> HTTP["Recorded HTTP exchange"]
+  Proxy --> WS["WebSocket frames"]
+  WS --> Frames["WebSockets history"]
+  Other["Repeater or discovery log"] --> HTTP
+  HTTP --> Lists["History views and Logger"]
+  HTTP --> Audit["Passive audit"]
+  HTTP --> Map["Site map"]
+  Audit --> Issues["Dashboard issues"]
+  class HTTP focus

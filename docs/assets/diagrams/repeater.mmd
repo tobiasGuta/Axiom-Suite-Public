@@ -1,0 +1,15 @@
+flowchart TD
+  Current["Current HTTP tab"] --> Draft["Editable draft"]
+  Current --> History["Retained history"]
+  Draft --> Save["Save named snapshot"]
+  Save --> Pair{"Response matches draft and target?"}
+  Pair -->|Yes| Both["Keep request and response"]
+  Pair -->|No response| Req["Request only"]
+  Pair -->|Mismatch| Ask["Ask before saving request alone"]
+  Ask -->|Accept| Req
+  Both --> Copy["Open copy in new tab"]
+  Req --> Copy
+  History --> Copy
+  Both --> Compare["Compare two saved responses"]
+  History --> Compare
+  class Copy,Compare focus

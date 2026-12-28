@@ -1,0 +1,11 @@
+flowchart TD
+  Save["Save project or copy"] --> Filter{"Scope or tools filtered?"}
+  Filter -->|Yes| Reduced["Keep eligible traffic and issues only"]
+  Filter -->|No| Cap{"Response body limit set?"}
+  Cap -->|Yes| Draft["Keep HTTP drafts, omit private review data"]
+  Cap -->|No| Full["Keep reviews and saved tool state"]
+  Reduced --> File["Project file may contain sensitive traffic"]
+  Draft --> File
+  Full --> File
+  class Full focus
+  class File warn

@@ -1,0 +1,5 @@
+{% assign diagram_path = site.baseurl | append: '/assets/diagrams/' | append: include.id %}
+<figure class="figure flow">
+  <a href="{{ diagram_path }}.svg"><img src="{{ diagram_path }}.svg" alt="{{ include.alt | escape }}" loading="lazy"></a>
+  <figcaption>{{ include.caption | escape }} <a href="{{ diagram_path }}.mmd">Mermaid source</a></figcaption>
+</figure>

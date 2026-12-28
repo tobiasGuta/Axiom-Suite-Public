@@ -1,0 +1,14 @@
+{% assign sections = site.pages | where_exp: "item", "item.nav_order != nil" | sort: "nav_order" %}
+{% capture guide_links %}
+  {% for item in sections %}
+    <a href="{{ site.baseurl }}{{ item.url }}"{% if page.url == item.url %} aria-current="page"{% endif %}>{{ item.nav_title | default: item.title | escape }}</a>
+  {% endfor %}
+{% endcapture %}
+<nav class="docs-nav" aria-label="Handbook">
+  <p class="docs-nav-title">Documentation</p>
+  {{ guide_links }}
+</nav>
+<details class="docs-mobile">
+  <summary>Browse the handbook</summary>
+  <nav aria-label="Handbook sections">{{ guide_links }}</nav>
+</details>

@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Report whether the desktop and packaging inputs have newer upstream releases, and
+# whether the jars in lib/ are the ones tools/versions pins.
+#
+# It changes nothing: it prints the pinned version, the latest upstream
+# version and whether an update is available, so you can decide what to bump
+# in tools/versions. Run it before every release.
+#
+# With --strict a stale library, runtime or browser pin, a JAR hash mismatch
+# or an upstream lookup failure causes an unsuccessful exit. The weekly
+# workflow uses that mode.
+#
+# Deliberately not set -e: one failed upstream lookup must not stop the rest of
+# the report.
+set -u
+DIR="$(cd "$(dirname "$0")/.." && pwd)"
+source "$DIR/tools/versions"
+STRICT=0; [ "${1:-}" = "--strict" ] && STRICT=1
+BAD=0
+
+row() { printf '  %-22s pinned %-11s latest %-11s %s\n' "$1" "$2" "$3" "$4"; }
+
+# check <name> <pinned> <latest>: a version that should equal the newest release.
+check() {
+    local st
+    if [ -z "$3" ]; then st="LOOKUP FAILED"; BAD=1
+    elif [ "$2" != "$3" ]; then st="UPDATE AVAILABLE"; BAD=1
+    else st="up to date"; fi
+    row "$1" "${2:-?}" "${3:-?}" "$st"
+}
+
+# Chromium snapshots are built continuously, so a pin is always behind the
+# newest one. What matters is the stable release: a pin from before the point
+# the current stable version was branched at is a browser older than the one
+# people are running, and counts as behind.
+# browser <name> <pinned revision> <chromiumdash platform>
+browser() {
+    local st stable pos ver
+    stable="$(curl -fsS --max-time 20 "https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=$3&num=1" 2>/dev/null)"
+    pos="$(printf '%s' "$stable" | grep -oE '"chromium_main_branch_position": *[0-9]+' | head -1 | grep -oE '[0-9]+$')"
+    ver="$(printf '%s' "$stable" | grep -oE '"version": *"[^"]*"' | head -1 | cut -d'"' -f4)"
+    if [ -z "$pos" ]; then st="LOOKUP FAILED"; BAD=1
+    elif [ "$2" -lt "$pos" ]; then st="OLDER THAN STABLE $ver"; BAD=1
+    else st="at or after stable $ver"; fi
+    row "$1" "$2" "${pos:-?}" "$st"
+}
+
+# The newest release of a Maven Central artifact, from its own metadata file.
+maven() {
+    curl -fsS --max-time 20 "https://repo1.maven.org/maven2/$1/maven-metadata.xml" 2>/dev/null \
+        | grep -oE '<release>[^<]*' | head -1 | cut -d'>' -f2
+}
+
+# jar <file in lib/> <pinned sha256>
+jar() {
+    local got
+    got="$( { sha256sum "$DIR/lib/$1" 2>/dev/null || shasum -a 256 "$DIR/lib/$1" 2>/dev/null; } | cut -d' ' -f1)"
+    if [ -n "$got" ] && [ "$got" = "$2" ]; then printf '  %-30s matches its pinned hash\n' "$1"
+    else printf '  %-30s DOES NOT MATCH its pinned hash\n' "$1"; BAD=1; fi
+}
+
+echo "Open Suite bundled tool versions:"
+echo
+
+# The Java runtime every package carries: the newest Temurin release of the pinned major.
+JDK_LATEST=$(curl -fsS --max-time 20 "https://api.adoptium.net/v3/assets/latest/${JDK_VERSION%%.*}/hotspot?os=linux&architecture=x64&image_type=jdk" 2>/dev/null \
+    | grep -oE '"release_name": *"[^"]*"' | head -1 | cut -d'"' -f4 | sed 's/^jdk-//')
+check "java-runtime" "$JDK_VERSION" "$JDK_LATEST"
+
+# Chromium: each platform's pin against the stable release.
+browser "chromium" "$CHROMIUM_REVISION" Linux
+browser "chromium-windows" "$CHROMIUM_REVISION_WINDOWS" Windows
+browser "chromium-mac" "$CHROMIUM_REVISION_MAC_ARM" Mac
+browser "chromium-mac-intel" "$CHROMIUM_REVISION_MAC_X64" Mac
+
+# The vendored jars: the newest release on Maven Central.
+check "bouncycastle" "$BOUNCYCASTLE_VERSION" "$(maven org/bouncycastle/bcprov-jdk18on)"
+check "brotli-dec" "$BROTLI_DEC_VERSION" "$(maven org/brotli/dec)"
+
+echo
+echo "Vendored jars in lib/:"
+echo
+jar "bcprov-jdk18on-$BOUNCYCASTLE_VERSION.jar" "$BOUNCYCASTLE_PROV_SHA256"
+jar "bcpkix-jdk18on-$BOUNCYCASTLE_VERSION.jar" "$BOUNCYCASTLE_PKIX_SHA256"
+jar "bcutil-jdk18on-$BOUNCYCASTLE_VERSION.jar" "$BOUNCYCASTLE_UTIL_SHA256"
+jar "dec-$BROTLI_DEC_VERSION.jar" "$BROTLI_DEC_SHA256"
+
+echo
+echo "To update: edit tools/versions (a version and its SHA256 together),"
+echo "then run the matching fetch script (./fetch-browser.sh)"
+echo "or replace the jar in lib/."
+
+if [ "$STRICT" = 1 ] && [ "$BAD" = 1 ]; then
+    echo
+    echo "Something above needs attention." >&2
+    exit 1
+fi

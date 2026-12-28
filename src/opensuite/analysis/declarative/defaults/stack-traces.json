@@ -1,0 +1,112 @@
+{
+  "signatures": [
+    {
+      "family": "java-stacktrace",
+      "label": "Java stack trace",
+      "confidence": "CERTAIN",
+      "regex": "(?m)^[ \\t]*at [a-zA-Z_$][a-zA-Z0-9_$.]{1,180}\\((?:[A-Za-z0-9_$.]{1,80}\\.java:\\d{1,7}|Native Method|Unknown Source)\\)"
+    },
+    {
+      "family": "java-exception",
+      "label": "Java exception message",
+      "confidence": "FIRM",
+      "regex": "(?:^|[\\r\\n\"' >])(?:Caused by: )?(?:java|javax|jakarta|org\\.springframework|org\\.apache|org\\.hibernate)\\.[a-zA-Z0-9_$.]{1,140}(?:Exception|Error)(?:\\s*:|\\r?\\n)"
+    },
+    {
+      "family": "python-traceback",
+      "label": "Python traceback",
+      "confidence": "CERTAIN",
+      "regex": "Traceback \\(most recent call last\\):[\\r\\n]+[ \\t]{1,16}File \"[^\"\\r\\n]{1,240}\", line \\d{1,7}"
+    },
+    {
+      "family": "php-error",
+      "label": "PHP fatal or parse error",
+      "confidence": "CERTAIN",
+      "regex": "(?i)(?:<b>)?(?:Fatal error|Parse error|Uncaught [A-Za-z0-9_\\\\]{1,64}(?:Error|Exception))(?:</b>)?\\s*:\\s*[^\\r\\n]{1,240}\\s+in\\s+(?:<b>)?[^\\r\\n]{1,240}(?:</b>)?\\s+on line\\s+(?:<b>)?\\d{1,7}(?:</b>)?"
+    },
+    {
+      "family": "sql-mysql",
+      "label": "MySQL error message",
+      "confidence": "CERTAIN",
+      "regex": "(?i)You have an error in your SQL syntax; check the manual that corresponds to your (?:MySQL|MariaDB) server version|Warning:\\s*mysqli?_[a-z_]{1,40}\\(\\)|SQLSTATE\\[[0-9A-Z]{5}\\]: Syntax error or access violation"
+    },
+    {
+      "family": "sql-postgres",
+      "label": "PostgreSQL error message",
+      "confidence": "CERTAIN",
+      "regex": "(?i)ERROR:\\s+syntax error at or near \"|pg_query\\(\\): Query failed:|org\\.postgresql\\.util\\.PSQLException|unterminated quoted string at or near \""
+    },
+    {
+      "family": "sql-mssql",
+      "label": "Microsoft SQL Server error message",
+      "confidence": "CERTAIN",
+      "regex": "(?i)Unclosed quotation mark after the character string|Incorrect syntax near '|Microsoft OLE DB Provider for (?:SQL Server|ODBC Drivers)|\\[Microsoft\\]\\[ODBC SQL Server Driver\\]"
+    },
+    {
+      "family": "sql-oracle",
+      "label": "Oracle Database error message",
+      "confidence": "CERTAIN",
+      "regex": "\\bORA-(?:009\\d\\d|017\\d\\d|065\\d\\d|12\\d\\d\\d):\\s+[A-Za-z][^\\r\\n]{1,120}"
+    },
+    {
+      "family": "sql-sqlite",
+      "label": "SQLite error message",
+      "confidence": "CERTAIN",
+      "regex": "(?i)SQLite3::(?:SQLException|query\\(\\)):|SQLITE_ERROR|near \"[^\"\\r\\n]{1,80}\": syntax error"
+    },
+    {
+      "family": "nodejs-stacktrace",
+      "label": "Node.js / Express stack trace",
+      "confidence": "CERTAIN",
+      "regex": "(?m)(?:TypeError|ReferenceError|SyntaxError|RangeError|URIError): [^\\r\\n]{1,200}[\\r\\n]+[ \\t]+at [^\\r\\n]{1,240}\\.[cm]?js:\\d{1,7}:\\d{1,7}"
+    },
+    {
+      "family": "dotnet-exception",
+      "label": "ASP.NET / .NET exception page",
+      "confidence": "CERTAIN",
+      "regex": "Server Error in '/' Application\\.|\\bSystem\\.[A-Za-z0-9_.]{1,80}Exception:\\s+[^\\r\\n]{1,200}"
+    },
+    {
+      "family": "rails-stacktrace",
+      "label": "Ruby on Rails error trace",
+      "confidence": "CERTAIN",
+      "regex": "\\b(?:ActionController|ActiveRecord)::[A-Za-z0-9_:]{1,80}|app/(?:controllers|models|views)/[^:\\s]{1,160}\\.rb:\\d{1,7}:in"
+    },
+    {
+      "family": "go-panic",
+      "label": "Go runtime panic trace",
+      "confidence": "CERTAIN",
+      "regex": "goroutine \\d{1,8} \\[running\\]:|panic: runtime error:"
+    },
+    {
+      "family": "django-debug",
+      "label": "Django DEBUG error page",
+      "confidence": "CERTAIN",
+      "regex": "You're seeing this error because you have <code>DEBUG = True</code>"
+    },
+    {
+      "family": "laravel-exception",
+      "label": "Laravel exception disclosure",
+      "confidence": "FIRM",
+      "regex": "Illuminate\\\\[A-Za-z0-9_\\\\]{1,120}(?:Exception|Error)"
+    },
+    {
+      "family": "ssti-jinja2",
+      "label": "Jinja2 template error",
+      "confidence": "CERTAIN",
+      "regex": "\\bjinja2\\.exceptions\\.[A-Za-z0-9_]{1,64}"
+    },
+    {
+      "family": "ssti-freemarker",
+      "label": "FreeMarker template error",
+      "confidence": "CERTAIN",
+      "regex": "\\bfreemarker\\.core\\.[A-Za-z0-9_]{1,64}Exception"
+    },
+    {
+      "family": "ssti-twig",
+      "label": "Twig template error",
+      "confidence": "CERTAIN",
+      "regex": "\\bTwig_Error(?:_[A-Za-z0-9_]{1,40})?\\b"
+    }
+  ]
+}

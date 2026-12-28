@@ -1,0 +1,11 @@
+flowchart TD
+  UI["Desktop window and settings"] --> Hub["SuiteContext"]
+  UI --> Views["Nine workbench tabs"]
+  Views <-->|"events and actions"| Hub
+  Hub --> Stores["HTTP and WebSocket stores"]
+  Hub --> Rules["Scope and passive worker"]
+  Hub --> Work["Issues, tasks and reviews"]
+  Stores --> Project["Project file"]
+  Work --> Project
+  Rules --> Work
+  class Hub focus

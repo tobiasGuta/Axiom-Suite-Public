@@ -1,0 +1,10 @@
+flowchart TD
+  Start["Desktop launch"] --> Inert{"Listener startup suppressed?"}
+  Inert -->|Yes| Local["No startup listener"]
+  Inert -->|No| Gate{"Startup policy allows binding?"}
+  Gate -->|No| Local
+  Gate -->|Yes| Bind["Attempt loopback bind"]
+  Bind -->|Success| Proxy["Listener ready"]
+  Bind -->|Port unavailable| Log["Check event log"]
+  class Proxy focus
+  class Log warn

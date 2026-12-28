@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 64 64" aria-hidden="true">
+  <defs>
+    <linearGradient id="axiom" x1="0" y1="0" x2="0.75" y2="1">
+      <stop stop-color="#63f4ef"/>
+      <stop offset="0.52" stop-color="#91c7ff"/>
+      <stop offset="1" stop-color="#bd88ff"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#axiom)"/>
+  <path d="M8 50 28 12H36L56 50H46L32 23 18 50Z" fill="#14192e"/>
+  <path d="M32 35 39 47H25Z" fill="#14192e"/>
+</svg>

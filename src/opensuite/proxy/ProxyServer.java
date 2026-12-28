@@ -1,0 +1,1718 @@
+package opensuite.proxy;
+
+import opensuite.core.*;
+
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
+import java.io.*;
+import java.net.*;
+import java.nio.file.Path;
+import java.util.*;
+import java.util.concurrent.*;
+
+/**
+ * The interception proxy.
+ *
+ * One accept loop per listener, one thread per connection. That is what the
+ * original did and it stays comprehensible. The connection threads are virtual:
+ * each blocks on its sockets for as long as the client keeps the connection
+ * (keep-alive, a CONNECT tunnel, a WebSocket), and a virtual thread costs a few
+ * kilobytes of heap there rather than a platform thread's stack. A permit per
+ * connection bounds them, so a flood of connections cannot exhaust memory; past
+ * the bound, new connections wait in the listen backlog until one ends.
+ */
+public class ProxyServer {
+
+    public interface Observer {
+        void exchangeLogged(LogEntry entry);
+        void statusChanged(String text);
+    }
+
+    private final SuiteContext ctx;
+    private final CertificateAuthority ca;
+    private final InterceptQueue intercept = new InterceptQueue();
+    /** The most connections handled at once; each holds one or two virtual threads. */
+    static final int MAX_CONNECTIONS = 4096;
+    private final Semaphore connections = new Semaphore(MAX_CONNECTIONS);
+    private static final ThreadFactory CONNECTION_THREADS = Thread.ofVirtual().name("proxy-conn-", 0).factory();
+
+    private final List<ProxyListener> listeners = new ArrayList<>();
+    private final Map<Integer, ServerSocket> sockets = new ConcurrentHashMap<>();
+    private final Map<Integer, Thread> acceptThreads = new ConcurrentHashMap<>();
+    private final Set<Socket> activeClients = ConcurrentHashMap.newKeySet();
+    private final Map<Socket, HttpService> activeMitmSockets = new ConcurrentHashMap<>();
+    private final Set<Http2ProxyCodec.Connection> activeH2Connections = ConcurrentHashMap.newKeySet();
+    private final Set<ProfileProxyEndpoint> profileEndpoints = ConcurrentHashMap.newKeySet();
+    private final java.util.concurrent.atomic.AtomicInteger activeConnections = new java.util.concurrent.atomic.AtomicInteger();
+
+    private record ProfileTag(String slug, String highlightColor) {}
+
+    /**
+     * Dedicated loopback listener bound for a single browser profile so requests from that
+     * profile are attributed at the local socket layer without modifying any wire bytes or headers.
+     */
+    public static final class ProfileProxyEndpoint implements AutoCloseable {
+        private final String profileSlug;
+        private final String highlightColor;
+        private final int port;
+        private final ServerSocket serverSocket;
+        private final Thread acceptThread;
+        private final java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
+        private final Runnable onClose;
+
+        private ProfileProxyEndpoint(String profileSlug, String highlightColor, int port,
+                                     ServerSocket serverSocket, Thread acceptThread, Runnable onClose) {
+            this.profileSlug = profileSlug;
+            this.highlightColor = highlightColor;
+            this.port = port;
+            this.serverSocket = serverSocket;
+            this.acceptThread = acceptThread;
+            this.onClose = onClose;
+        }
+
+        public int port() { return port; }
+        public String profileSlug() { return profileSlug; }
+        public String highlightColor() { return highlightColor; }
+        public boolean isClosed() { return closed.get() || serverSocket.isClosed(); }
+
+        @Override public void close() {
+            if (!closed.compareAndSet(false, true)) return;
+            try { onClose.run(); } catch (Exception ignored) {}
+            try { serverSocket.close(); } catch (IOException ignored) {}
+            if (acceptThread != null && acceptThread != Thread.currentThread()) {
+                try { acceptThread.join(1000); }
+                catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+            }
+        }
+    }
+
+    // Settings surfaced in the options tab.
+    public volatile boolean interceptRequests = true;
+    public volatile boolean interceptResponses = false;
+    public volatile boolean interceptingEnabled = false;
+    /** Tidy a request's trailing new lines when it is forwarded after editing. */
+    public volatile boolean fixRequestNewlines = false;
+    public volatile boolean updateContentLengthRequests = true;
+    public volatile boolean updateContentLengthResponses = true;
+    public volatile boolean unpackGzip = true;
+    public volatile boolean http10 = false;
+    public volatile boolean logOutOfScope = true;
+    public volatile boolean stripProxyHeaders = true;
+    // Settings > Tools > Proxy > Miscellaneous, each by its name there.
+    public volatile boolean http10Responses = false;
+    public volatile boolean closeResponses = false;
+    public volatile boolean closeRequests = false;
+    public volatile boolean removeUnsupportedEncodings = true;
+    public volatile boolean stripWsExtensions = true;
+    public volatile boolean unpackRequests = false;
+    public volatile boolean disableWebInterface = false;
+    public volatile boolean suppressErrors = false;
+    public volatile boolean dontLog = false;
+    // Response modification rules beyond the first six.
+    public volatile boolean highlightUnhidden = false;
+    public volatile boolean httpsLinksToHttp = false;
+    public volatile boolean removeSecureFlag = false;
+
+    /** The encodings the suite can unpack; anything else is taken out of Accept-Encoding so bodies stay readable. */
+    static String supportedEncodings(String acceptEncoding) {
+        if (acceptEncoding == null) return null;
+        StringBuilder sb = new StringBuilder();
+        for (String part : acceptEncoding.split(",")) {
+            String name = part.trim().split(";", 2)[0].trim().toLowerCase(java.util.Locale.ROOT);
+            if (name.equals("gzip") || name.equals("deflate") || name.equals("br")
+                    || name.equals("identity") || name.equals("x-gzip")) {
+                if (sb.length() > 0) sb.append(", ");
+                sb.append(part.trim());
+            }
+        }
+        return sb.toString();
+    }
+
+    public final List<ProxyRule> requestRules = new ArrayList<>();
+    public final List<ProxyRule> responseRules = new ArrayList<>();
+    public final List<MatchReplaceRule> matchReplace = new ArrayList<>(MatchReplaceRule.defaults());
+    public final List<MatchReplaceRule> wsMatchReplace = new java.util.concurrent.CopyOnWriteArrayList<>();
+    /** Apply the HTTP / WebSocket rules only to traffic that is in the target scope. */
+    public volatile boolean matchReplaceInScopeOnly, wsMatchReplaceInScopeOnly;
+
+    /** Whether the rules of one kind apply to a message for this service and path. Fails closed on error or empty scope. */
+    private boolean rulesApply(boolean inScopeOnly, HttpService svc, HttpMessage request) {
+        if (!inScopeOnly) return true;
+        try {
+            String path = request == null ? "/" : request.path();
+            return ctx.evaluateScope(opensuite.core.Scope.Operation.PROXY_RULE, svc, path).allowed();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    // Response modification toggles.
+    public volatile boolean unhideHiddenFields = false;
+    public volatile boolean enableDisabledFields = false;
+    public volatile boolean removeLengthLimits = false;
+    public volatile boolean removeJsValidation = false;
+    public volatile boolean removeAllJavaScript = false;
+    public volatile boolean removeObjectTags = false;
+    // Only the browser copy changes. The scanner keeps the original response.
+    public volatile boolean stripSecurityHeaders = false;
+
+    private Observer observer;
+
+    // Responses staged for "show in browser". A captured response is parked
+    // under a random token; opening the sentinel http://opensuite/show/<token>
+    // through the proxy redirects the browser to the genuine URL and arms a
+    // one-shot so the very next hit on that URL is answered with the stored
+    // bytes instead of the live server. The address bar then shows the real
+    // URL while the page is exactly what was captured, and sub-resources load
+    // live, which is how the response is meant to be viewed.
+    private static final class Staged {
+        final String url;        // the genuine absolute URL, or null to serve inline
+        final byte[] bytes;      // the full captured response (status line, headers, body)
+        Staged(String url, byte[] bytes) { this.url = url; this.bytes = bytes; }
+    }
+    // Bounded so a long session of "open in browser" clicks cannot pin an
+    // unbounded amount of captured response bytes in memory; the oldest staged
+    // response falls off once the cap is reached.
+    private static final int MAX_STAGED = 16;
+    private final Map<String, Staged> showByToken = Collections.synchronizedMap(
+            new LinkedHashMap<>(32, 0.75f, false) {
+                @Override protected boolean removeEldestEntry(Map.Entry<String, Staged> e) {
+                    return size() > MAX_STAGED;
+                }
+            });
+    private final Map<String, byte[]> pendingShowByUrl = new ConcurrentHashMap<>();
+
+    /**
+     * Park a captured response for viewing in a proxied browser and return the
+     * sentinel URL to open. When {@code realUrl} is non-null the sentinel
+     * redirects to it and the stored response is served for that one hit, so
+     * the browser shows the genuine address; when null the bytes are served at
+     * the sentinel itself.
+     */
+    public String stageShow(String realUrl, byte[] responseBytes) {
+        String token = UUID.randomUUID().toString().replace("-", "");
+        showByToken.put(token, new Staged(realUrl, responseBytes));
+        return "http://opensuite/show/" + token;
+    }
+
+    /** The suite's settings, for what is launched on the proxy's behalf. */
+    public opensuite.core.Settings settings() { return ctx.settings(); }
+
+    public ProxyServer(SuiteContext ctx, Path caDir) throws Exception {
+        this(ctx, caDir, CertificateAuthority.defaultSecretBackend());
+    }
+
+    public ProxyServer(SuiteContext ctx, Path caDir, opensuite.engine.SecretBackend secretBackend) throws Exception {
+        this.ctx = ctx;
+        this.ca = CertificateAuthority.openDailyDriver(caDir, secretBackend);
+        if (ca.setAside() != null) {
+            ctx.alert("proxy", "The CA store could not be read, so a new CA certificate was generated. Install the new"
+                    + " certificate in any browser or tool that trusted the old one. The unreadable store was kept as "
+                    + ca.setAside());
+        }
+        if (ca.migratedFromLegacy()) {
+            ctx.alert("proxy", "migrated legacy CA keystore into Secret Service custody (" + ca.storePath().getFileName() + ")");
+        }
+        if (ca.custodyMode() == CertificateAuthority.CustodyMode.EPHEMERAL_CUSTODY
+                && secretBackend != null
+                && !(secretBackend instanceof opensuite.v1.V1DisposableSecretBackend)) {
+            ctx.alert("proxy", "CA custody fallback active: " + ca.custodyDetail());
+        }
+        requestRules.add(new ProxyRule(true, "or", "file extension", "does not match",
+                "(^gif$|^jpg$|^png$|^css$|^js$|^ico$|^svg$|^eot$|^woff$|^woff2$|^ttf$)"));
+        requestRules.add(new ProxyRule(false, "or", "request", "contains parameters", ""));
+        requestRules.add(new ProxyRule(false, "or", "HTTP method", "does not match", "(get|post)"));
+        requestRules.add(new ProxyRule(false, "and", "URL", "is in target scope", ""));
+        responseRules.add(new ProxyRule(true, "or", "content type", "matches", "text"));
+        responseRules.add(new ProxyRule(false, "or", "request", "was modified", ""));
+        responseRules.add(new ProxyRule(false, "or", "request", "was intercepted", ""));
+        responseRules.add(new ProxyRule(false, "and", "response code", "does not match", "^304$"));
+        responseRules.add(new ProxyRule(false, "and", "URL", "is in target scope", ""));
+        listeners.add(new ProxyListener(defaultPort()));
+        if (ctx != null && ctx.settings() != null) {
+            ctx.settings().addListener(key -> {
+                if (key == null || TlsPassThrough.LIST_KEY.equals(key)) {
+                    closeMitmMatchingPassThrough();
+                }
+            });
+        }
+    }
+
+    /** Closes open MITM tunnels matching the updated TLS pass-through list so new requests re-tunnel raw. */
+    private void closeMitmMatchingPassThrough() {
+        List<String> entries = TlsPassThrough.entries(ctx.settings());
+        if (entries.isEmpty()) return;
+        for (Http2ProxyCodec.Connection h2 : new ArrayList<>(activeH2Connections)) {
+            HttpService svc = h2.tunnelService();
+            if (svc != null && TlsPassThrough.matches(entries, svc.host(), svc.port())) {
+                h2.shutdownGracefully();
+            }
+        }
+        for (Map.Entry<Socket, HttpService> e : new ArrayList<>(activeMitmSockets.entrySet())) {
+            HttpService svc = e.getValue();
+            if (svc != null && TlsPassThrough.matches(entries, svc.host(), svc.port())) {
+                try { e.getKey().close(); } catch (IOException ignored) {}
+            }
+        }
+    }
+
+    /**
+     * The port of the listener created at startup: {@link ProxyListener#DEFAULT_PORT}
+     * unless the {@code opensuite.port} system property names a valid port.
+     */
+    public static int defaultPort() {
+        try {
+            int p = Integer.parseInt(System.getProperty("opensuite.port", "").trim());
+            if (p >= 1 && p <= 65535) return p;
+        } catch (Exception ignored) {}
+        return ProxyListener.DEFAULT_PORT;
+    }
+
+    public CertificateAuthority ca()       { return ca; }
+    public InterceptQueue interceptQueue() { return intercept; }
+    public List<ProxyListener> listeners() { return listeners; }
+    public void setObserver(Observer o)    { this.observer = o; }
+
+    private void status(String s) { if (observer != null) observer.statusChanged(s); }
+
+    // ---------------- lifecycle ----------------
+
+    /**
+     * Starts every listener that is switched on, as the suite opens. A
+     * listener whose port something else already holds moves to the next
+     * free port by itself and says so, so the proxy is working from the
+     * start instead of waiting for the user to pick another port.
+     */
+    public void startAll() {
+        for (ProxyListener l : listeners) {
+            if (!l.running) continue;
+            if (!sockets.containsKey(l.port) && !free(l, l.port)) {
+                int wanted = l.port;
+                int next = nextFree(l);
+                if (next > 0) {
+                    l.port = next;
+                    ctx.alert("proxy", "port " + wanted + " is in use by another service, so the proxy listener moved to port " + next);
+                }
+            }
+            start(l);
+        }
+    }
+
+    /** The first port above the listener's own that nothing holds, or -1 when the next fifty are all taken. */
+    private int nextFree(ProxyListener l) {
+        for (int p = l.port + 1; p <= Math.min(65535, l.port + 50); p++) {
+            boolean ours = false;
+            for (ProxyListener o : listeners) if (o != l && o.port == p) ours = true;
+            if (!ours && !sockets.containsKey(p) && free(l, p)) return p;
+        }
+        return -1;
+    }
+
+    /** Whether the listener's address can be taken on this port right now. */
+    private static boolean free(ProxyListener l, int port) {
+        try (ServerSocket probe = l.bind == ProxyListener.Bind.ALL
+                ? new ServerSocket(port, 1)
+                : new ServerSocket(port, 1, InetAddress.getByName(l.bindHost()))) {
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /** Starts the listener; false when its port or address could not be taken. */
+    public synchronized boolean start(ProxyListener cfg) {
+        if (sockets.containsKey(cfg.port)) return true;
+        boolean ok = true;
+        try {
+            // ALL binds every interface, which is what a null bind address
+            // means to ServerSocket; the other two name one address.
+            ServerSocket ss = cfg.bind == ProxyListener.Bind.ALL
+                    ? new ServerSocket(cfg.port, 100)
+                    : new ServerSocket(cfg.port, 100, InetAddress.getByName(cfg.bindHost()));
+            ss.setReuseAddress(true);
+            sockets.put(cfg.port, ss);
+            cfg.running = true;
+            Thread t = new Thread(() -> acceptLoop(cfg, ss, null), "proxy-accept-" + cfg.port);
+            t.setDaemon(true);
+            acceptThreads.put(cfg.port, t);
+            t.start();
+            ctx.alert("proxy", "proxy service started on port " + cfg.port);
+        } catch (IOException e) {
+            cfg.running = false;
+            ok = false;
+            ctx.alert("proxy", "failed to start proxy service on port " + cfg.port
+                    + ". Check whether another service is already using this port.");
+        }
+        listenersChanged();
+        return ok;
+    }
+
+    public void stop(ProxyListener cfg) {
+        ServerSocket ss;
+        Thread t;
+        synchronized (this) {
+            ss = sockets.remove(cfg.port);
+            t = acceptThreads.remove(cfg.port);
+            cfg.running = false;
+        }
+        if (ss != null) {
+            try { ss.close(); } catch (IOException ignored) {}
+            ctx.alert("proxy", "proxy service stopped on port " + cfg.port);
+        }
+        if (t != null && t != Thread.currentThread()) {
+            try { t.join(2000); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+        }
+        listenersChanged();
+    }
+
+    public void stopAll() {
+        intercept.releaseAll();
+        for (ProfileProxyEndpoint ep : new ArrayList<>(profileEndpoints)) {
+            ep.close();
+        }
+        profileEndpoints.clear();
+        for (ProxyListener l : new ArrayList<>(listeners)) stop(l);
+        for (Map.Entry<Integer, ServerSocket> e : new ArrayList<>(sockets.entrySet())) {
+            sockets.remove(e.getKey());
+            try { e.getValue().close(); } catch (IOException ignored) {}
+        }
+        for (Thread t : new ArrayList<>(acceptThreads.values())) {
+            if (t != null && t != Thread.currentThread()) {
+                try { t.join(2000); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+            }
+        }
+        acceptThreads.clear();
+        for (Http2ProxyCodec.Connection h2 : new ArrayList<>(activeH2Connections)) {
+            h2.shutdownGracefully();
+        }
+        for (Socket s : new ArrayList<>(activeClients)) {
+            try { s.close(); } catch (IOException ignored) {}
+        }
+        long deadline = System.currentTimeMillis() + 3000;
+        while (activeConnections.get() > 0 && System.currentTimeMillis() < deadline) {
+            try { Thread.sleep(10); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+        }
+    }
+
+    /**
+     * Binds an ephemeral loopback listener dedicated to {@code profileSlug} that routes
+     * through this proxy's standard MITM, TLS pass-through, HTTP/2, and intercept pipeline
+     * while tagging logged exchanges with the profile's marker and optional highlight color.
+     */
+    public ProfileProxyEndpoint openProfileEndpoint(String profileSlug, String highlightColor) throws IOException {
+        String slug = BrowserProfiles.validateSlug(profileSlug);
+        String normColor = BrowserProfiles.normalizeHighlight(highlightColor);
+        ProxyListener base = null;
+        for (ProxyListener l : listeners) {
+            if (l.running) { base = l; break; }
+        }
+        if (base == null && !listeners.isEmpty()) base = listeners.get(0);
+        ProxyListener epCfg = base == null ? new ProxyListener(0) : base.copy();
+        ServerSocket ss = new ServerSocket(0, 100, InetAddress.getLoopbackAddress());
+        ss.setReuseAddress(true);
+        epCfg.bind = ProxyListener.Bind.LOOPBACK;
+        epCfg.bindAddress = "127.0.0.1";
+        epCfg.port = ss.getLocalPort();
+        epCfg.running = true;
+
+        ProfileTag tag = new ProfileTag(slug, normColor);
+        final ProfileProxyEndpoint[] ref = new ProfileProxyEndpoint[1];
+        Thread acceptThread = new Thread(() -> acceptLoop(epCfg, ss, tag),
+                "proxy-profile-" + slug + "-" + ss.getLocalPort());
+        acceptThread.setDaemon(true);
+        ProfileProxyEndpoint ep = new ProfileProxyEndpoint(slug, normColor, ss.getLocalPort(), ss, acceptThread, () -> {
+            if (ref[0] != null) profileEndpoints.remove(ref[0]);
+        });
+        ref[0] = ep;
+        profileEndpoints.add(ep);
+        acceptThread.start();
+        return ep;
+    }
+
+    public int openProfileEndpointCount() { return profileEndpoints.size(); }
+
+    public boolean anyRunning() { return !sockets.isEmpty(); }
+    public int openListenerCount() { return sockets.size(); }
+    public int activeConnectionCount() { return activeConnections.get(); }
+    public int aliveAcceptThreadCount() {
+        int count = 0;
+        for (Thread t : acceptThreads.values()) {
+            if (t != null && t.isAlive()) count++;
+        }
+        return count;
+    }
+
+    private final List<Runnable> listenerHooks = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private final List<Runnable> caHooks = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    /** Run {@code r} on the event thread whenever a listener starts or stops. */
+    public void onListenersChanged(Runnable r) { listenerHooks.add(r); }
+
+    /** Run {@code r} on the event thread whenever the CA certificate is rotated or imported. */
+    public void onCaChanged(Runnable r) { if (r != null) caHooks.add(r); }
+
+    private void listenersChanged() {
+        for (Runnable r : listenerHooks) javax.swing.SwingUtilities.invokeLater(r);
+    }
+
+    /** Notifies listeners-table observers when listener configuration changed outside start/stop. */
+    void notifyListenersChanged() {
+        listenersChanged();
+    }
+
+    private void caChanged() {
+        for (Runnable r : caHooks) javax.swing.SwingUtilities.invokeLater(r);
+    }
+
+    /** Generates and activates a fresh CA certificate, rotating custody storage and updating context metadata. */
+    public synchronized void rotateCa() throws Exception {
+        ca.rotate();
+        try { ctx.setCaSpki(ca.spkiFingerprint()); } catch (Exception ignored) {}
+        ctx.alert("proxy", "rotated CA certificate (" + ca.custodySummary() + "); clients must trust the new certificate");
+        caChanged();
+    }
+
+    /** Adopts an externally supplied CA keypair into custody storage and updates context metadata. */
+    public synchronized void importCa(CertificateAuthority.Pair pair) throws Exception {
+        ca.adopt(pair);
+        try { ctx.setCaSpki(ca.spkiFingerprint()); } catch (Exception ignored) {}
+        ctx.alert("proxy", "imported a CA certificate: " + pair.cert().getSubjectX500Principal().getName()
+                + " (" + ca.custodySummary() + ")");
+        caChanged();
+    }
+
+    /** What the proxy is listening on right now, e.g. "listening on 127.0.0.1:8080". */
+    public String listeningSummary() { return summary(listeners); }
+
+    /**
+     * Restrict the handshake to the protocols a listener names.
+     *
+     * <p>Names the runtime does not know are dropped rather than refused: a
+     * configuration mentioning a protocol this Java has no support for should
+     * narrow the handshake, not break every connection through the listener.
+     * Naming nothing usable leaves the runtime's own defaults alone.
+     */
+    static void applyProtocols(SSLSocket socket, ProxyListener cfg) {
+        if (cfg == null || cfg.tlsProtocols == null || cfg.tlsProtocols.isBlank()) return;
+        java.util.Set<String> supported =
+                new java.util.HashSet<>(java.util.Arrays.asList(socket.getSupportedProtocols()));
+        java.util.List<String> wanted = new ArrayList<>();
+        for (String p : cfg.tlsProtocols.split("[,\\s]+")) {
+            String name = p.trim();
+            if (!name.isEmpty() && supported.contains(name) && !wanted.contains(name)) wanted.add(name);
+        }
+        if (!wanted.isEmpty()) socket.setEnabledProtocols(wanted.toArray(new String[0]));
+    }
+
+    /**
+     * Configure server-side ALPN for MITM TLS handshakes. When HTTP/2 is enabled
+     * on the listener, advertise {@code ["h2", "http/1.1"]}; otherwise offer only
+     * {@code ["http/1.1"]}. Clients offering no ALPN or unsupported protocols
+     * continue cleanly onto the HTTP/1.1 path.
+     */
+    static void applyAlpn(SSLSocket socket, ProxyListener cfg) {
+        boolean allowH2 = cfg != null && cfg.http2;
+        SSLParameters params = socket.getSSLParameters();
+        params.setApplicationProtocols(allowH2
+                ? new String[]{"h2", "http/1.1"}
+                : new String[]{"http/1.1"});
+        socket.setSSLParameters(params);
+        socket.setHandshakeApplicationProtocolSelector((sock, clientProtocols) -> {
+            if (clientProtocols == null || clientProtocols.isEmpty()) return "";
+            if (allowH2 && clientProtocols.contains("h2")) return "h2";
+            if (clientProtocols.contains("http/1.1")) return "http/1.1";
+            return "";
+        });
+    }
+
+    /**
+     * Give an edited request exactly one blank line between its headers and its
+     * body, and no stray new lines after it. Hand-editing a request in the
+     * intercept editor is where these creep in, and a server is entitled to
+     * reject the result.
+     */
+    static byte[] tidyTrailingNewlines(byte[] raw) {
+        String s = new String(raw, java.nio.charset.StandardCharsets.ISO_8859_1);
+        int sep = s.indexOf("\r\n\r\n");
+        if (sep < 0) return raw;
+        String head = s.substring(0, sep);
+        String body = s.substring(sep + 4);
+        // Trailing new lines belong to the body only when it has content.
+        while (body.endsWith("\r\n")) body = body.substring(0, body.length() - 2);
+        while (body.endsWith("\n") || body.endsWith("\r")) body = body.substring(0, body.length() - 1);
+        return (head + "\r\n\r\n" + body).getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+    }
+
+    /**
+     * Describe the running listeners in {@code list}: every address and port, or
+     * a clear statement that none is running. Shown on the intercept and options
+     * tabs so the port is never in doubt.
+     */
+    public static String summary(List<ProxyListener> list) {
+        StringBuilder sb = new StringBuilder();
+        for (ProxyListener l : list) {
+            if (!l.running) continue;
+            if (sb.length() > 0) sb.append(", ");
+            sb.append(l.interfaceLabel());
+        }
+        return sb.length() == 0
+                ? "no proxy listeners are running; add one on the options tab"
+                : "listening on " + sb;
+    }
+
+    /** Wait before accepting again; false when interrupted, so the loop ends. */
+    private static boolean pause(long ms) {
+        try { Thread.sleep(ms); return true; }
+        catch (InterruptedException ie) { Thread.currentThread().interrupt(); return false; }
+    }
+
+    private void acceptLoop(ProxyListener cfg, ServerSocket ss, ProfileTag profileTag) {
+        try {
+            while (!ss.isClosed()) {
+                try {
+                    connections.acquire();
+                    Socket client;
+                    try { client = ss.accept(); }
+                    catch (Throwable t) { connections.release(); throw t; }
+                    activeClients.add(client);
+                    activeConnections.incrementAndGet();
+                    Runnable handle = () -> {
+                        try { new Connection(cfg, client, profileTag).run(); }
+                        // Per-connection isolation: one broken exchange must not
+                        // affect the listener. Anything reaching here is a bug or
+                        // resource exhaustion, so it is logged, never swallowed.
+                        catch (Throwable t) {
+                            Debug.error("proxy connection handling failed for "
+                                    + client.getRemoteSocketAddress(), t);
+                        } finally {
+                            activeClients.remove(client);
+                            try { client.close(); } catch (IOException ignored) {}
+                            activeConnections.decrementAndGet();
+                            connections.release();
+                        }
+                    };
+                    try { CONNECTION_THREADS.newThread(handle).start(); }
+                    catch (Throwable t) {
+                        activeClients.remove(client);
+                        activeConnections.decrementAndGet();
+                        connections.release();
+                        try { client.close(); } catch (IOException ignored) {}
+                        throw t;
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                } catch (IOException e) {
+                    if (ss.isClosed()) return;
+                    // A persistent failure (too many open files, say) would otherwise
+                    // retry at once forever, holding a core at full load.
+                    Debug.log("proxy accept failed: " + e);
+                    if (!pause(200)) return;
+                } catch (OutOfMemoryError e) {
+                    System.gc();
+                    ctx.alert("proxy", "failed to allocate memory; consider saving your work");
+                    if (!pause(1000)) return;
+                }
+            }
+        } finally {
+            if (profileTag == null) {
+                acceptThreads.remove(cfg.port, Thread.currentThread());
+            }
+        }
+    }
+
+    // ---------------- per-connection handling ----------------
+
+    private class Connection {
+        private final ProxyListener cfg;
+        private final Socket client;
+        private final ProfileTag profileTag;
+        private HttpService tunnelService;
+        private Socket readSide;   // the socket the browser's bytes are read from: client, or the TLS layer over it
+
+        Connection(ProxyListener cfg, Socket client, ProfileTag profileTag) {
+            this.cfg = cfg; this.client = client; this.profileTag = profileTag; this.readSide = client;
+        }
+
+        private void applyProfileTag(LogEntry entry) {
+            ProxyServer.applyProfileTag(entry, profileTag);
+        }
+
+        void run() {
+            try {
+                client.setSoTimeout(120000);
+                // No read-ahead buffer here: for CONNECT we hand the raw socket to
+                // TLS, and a buffer would swallow the ClientHello bytes.
+                InputStream in = client.getInputStream();
+                OutputStream out = client.getOutputStream();
+
+                byte[] head;
+                try { head = readHead(in); }
+                catch (HeadTooLarge tooLong) { refuseHead(out); return; }
+                if (head.length == 0) return;
+                HttpMessage first = new HttpMessage(head);
+
+                if ("CONNECT".equalsIgnoreCase(first.method())) {
+                    handleConnect(first, in, out);
+                    return;
+                }
+                // A plain connection carries one exchange after another while the
+                // response's end is framed, as the tunnel's loop does. Closing after
+                // the first one made every non-TLS page pay a new connection.
+                boolean keep = handlePlain(first, in, out, false, null);
+                while (keep) {
+                    byte[] next;
+                    try { next = readHead(in); }
+                    catch (HeadTooLarge tooLong) { refuseHead(out); return; }
+                    if (next.length == 0) return;
+                    keep = handlePlain(new HttpMessage(next), in, out, false, null);
+                }
+            } catch (Exception e) {
+                // A protocol-level failure ends this exchange; the client sees a
+                // dropped connection. Routine client-side garbage (truncated
+                // requests, bogus headers) lands here too, so trace it at debug
+                // level rather than reporting every malformed request.
+                Debug.log("proxy exchange failed: " + e);
+            } finally {
+                try { client.close(); } catch (IOException ignored) {}
+            }
+        }
+
+        /** Establish a TLS tunnel, then read decrypted requests from inside it. */
+        private void handleConnect(HttpMessage req, InputStream in, OutputStream out) throws Exception {
+            String target = req.requestTarget() == null ? "" : req.requestTarget().trim();
+            String host = target;
+            int port = 443;
+            int c = target.lastIndexOf(':');
+            if (c > 0 && c > target.lastIndexOf(']')) {
+                host = target.substring(0, c).trim();
+                try { port = Integer.parseInt(target.substring(c + 1).trim()); } catch (Exception ignored) {}
+            }
+            if (host.startsWith("[") && host.endsWith("]") && host.length() >= 2) {
+                host = host.substring(1, host.length() - 1);
+            }
+            tunnelService = new HttpService(host, port, true);
+            if (TlsPassThrough.matches(TlsPassThrough.entries(ctx.settings()), host, port)) {
+                passThrough(host, port, in, out);
+                return;
+            }
+            out.write(Bytes.bytes("HTTP/1.1 200 Connection established\r\n\r\n"));
+            out.flush();
+
+            SSLContext sslCtx;
+            try {
+                sslCtx = ca.contextFor(host, cfg);
+            } catch (Exception e) {
+                // A listener pointed at a certificate that cannot be loaded
+                // would otherwise fail every connection silently.
+                ctx.alert("proxy", "listener on port " + cfg.port
+                        + " could not load its certificate: " + e.getMessage());
+                return;
+            }
+            SSLSocketFactory f = sslCtx.getSocketFactory();
+            SSLSocket tls;
+            try {
+                tls = (SSLSocket) f.createSocket(client, host, port, true);
+                tls.setUseClientMode(false);
+                applyProtocols(tls, cfg);
+                applyAlpn(tls, cfg);
+                tls.setSoTimeout(120000);
+                tls.startHandshake();
+            } catch (Exception e) {
+                // The client rejected our certificate, or pins its own. With
+                // auto-add on, its next connection to this host is relayed
+                // untouched instead of failing again.
+                if (TlsPassThrough.autoAdd(ctx.settings())
+                        && TlsPassThrough.add(ctx.settings(), host)) {
+                    ctx.alert("proxy", "TLS negotiation with the client failed for " + host
+                            + "; added it to the TLS pass-through list");
+                }
+                return;
+            }
+
+            if (cfg != null && cfg.http2 && "h2".equals(tls.getApplicationProtocol())) {
+                tls.setSoTimeout(120000);
+                readSide = tls;
+                handleHttp2(tls, tunnelService);
+                try { tls.close(); } catch (IOException ignored) {}
+                return;
+            }
+
+            InputStream tin = new BufferedInputStream(tls.getInputStream(), 32768);
+            OutputStream tout = new BufferedOutputStream(tls.getOutputStream(), 32768);
+            tls.setSoTimeout(120000);
+            readSide = tls;
+            activeMitmSockets.put(client, tunnelService);
+            try {
+                while (true) {
+                    byte[] head;
+                    try { head = readHead(tin); }
+                    catch (HeadTooLarge tooLong) { refuseHead(tout); break; }
+                    if (head.length == 0) break;
+                    HttpMessage m = new HttpMessage(head);
+                    if (!handlePlain(m, tin, tout, true, tunnelService)) break;
+                }
+            } finally {
+                activeMitmSockets.remove(client);
+                try { tls.close(); } catch (IOException ignored) {}
+            }
+        }
+
+        /**
+         * Relay a CONNECT tunnel byte for byte without intercepting its TLS.
+         * The upstream leg honours the upstream proxy settings.
+         */
+        private void passThrough(String host, int port, InputStream in, OutputStream out) throws Exception {
+            Socket upstream;
+            try {
+                upstream = HttpClient.openSocket(new HttpService(host, port, false), 15000, 0);
+            } catch (Exception e) {
+                out.write(Bytes.bytes("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"));
+                out.flush();
+                return;
+            }
+            try (Socket up = upstream) {
+                try { client.setTcpNoDelay(true); up.setTcpNoDelay(true); } catch (IOException ignored) {}
+                out.write(Bytes.bytes("HTTP/1.1 200 Connection established\r\n\r\n"));
+                out.flush();
+                client.setSoTimeout(0);
+                InputStream uin = up.getInputStream();
+                OutputStream uout = up.getOutputStream();
+                Thread back = Thread.ofVirtual().name("proxy-passthrough").start(() -> {
+                    pump(uin, out);
+                    try { client.shutdownOutput(); } catch (IOException ignored) {
+                        try { client.close(); } catch (IOException ignored2) {}
+                    }
+                });
+                pump(in, uout);
+                try { up.shutdownOutput(); } catch (IOException ignored) {
+                    try { up.close(); } catch (IOException ignored2) {}
+                }
+                back.join(2000);
+            }
+        }
+
+        private void pump(InputStream from, OutputStream to) {
+            byte[] buf = new byte[16384];
+            try {
+                int n;
+                while ((n = from.read(buf)) >= 0) { to.write(buf, 0, n); to.flush(); }
+            } catch (IOException ignored) {
+                // Either side closing ends the relay.
+            }
+        }
+
+        /** Returns true when the connection may be reused for another request. */
+        private boolean handlePlain(HttpMessage headMsg, InputStream in, OutputStream out,
+                                    boolean secure, HttpService known) throws Exception {
+            byte[] requestBody;
+            try { requestBody = readBody(in, headMsg); }
+            catch (HttpClient.CappedBody.Full tooLarge) {
+                // A request body past the limit is refused rather than held in memory.
+                out.write(Bytes.bytes("HTTP/1.1 413 Content Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+                out.flush();
+                ctx.alert("proxy", "Refused a request body larger than " + (HttpClient.bodyLimit() >> 20) + " MB");
+                return false;
+            } catch (MalformedFramingException bad) {
+                out.write(Bytes.bytes("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+                out.flush();
+                ctx.alert("proxy", "Refused malformed request framing: " + bad.getMessage());
+                return false;
+            }
+            HttpMessage request = new HttpMessage(Bytes.concat(headMsg.raw(), requestBody));
+
+            HttpService svc = known;
+            if (svc == null) {
+                String t = request.requestTarget();
+                if (t.startsWith("http://") || t.startsWith("https://")) {
+                    svc = HttpService.parse(t);
+                    // An absolute-form target becomes origin-form upstream.
+                    try {
+                        URI u = URI.create(t);
+                        String p = (u.getRawPath() == null || u.getRawPath().isEmpty()) ? "/" : u.getRawPath();
+                        if (u.getRawQuery() != null) p += "?" + u.getRawQuery();
+                        request.setRequestTarget(p);
+                    } catch (Exception ignored) {}
+                } else {
+                    String hostHeader = request.header("Host");
+                    if (hostHeader == null) { writeError(out, "no Host header in request"); return false; }
+                    svc = parseHostHeader(hostHeader, secure);
+                }
+            }
+            if (svc == null) { writeError(out, "could not determine target host"); return false; }
+
+            if (cfg.redirectHost != null && !cfg.redirectHost.isBlank()) {
+                svc = new HttpService(cfg.redirectHost,
+                        cfg.redirectPort > 0 ? cfg.redirectPort : svc.port(), svc.secure());
+            }
+
+            // Serve our own CA so the user can install it without a side
+            // channel, and the "show in browser" sentinel.
+            if (isLocalRequest(request, svc)) {
+                if (disableWebInterface) {
+                    out.write(Bytes.bytes("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+                    out.flush();
+                    return false;
+                }
+                String p = request.path();
+                if (p.startsWith("/show/")) serveShow(out, p);
+                else serveCertificate(out, p);
+                return false;
+            }
+
+            // A response staged for viewing: answer this one hit from the store
+            // (consuming the one-shot) so the browser renders exactly what was
+            // captured while showing the genuine URL.
+            byte[] staged = pendingShowByUrl.remove(svc.url() + request.requestTarget());
+            if (staged != null) {
+                out.write(staged);
+                out.flush();
+                return false;
+            }
+
+            if (stripProxyHeaders) stripProxyHeaders(request);
+            if (closeRequests) request.setHeader("Connection", "close");
+            if (removeUnsupportedEncodings && request.header("Accept-Encoding") != null) {
+                String kept = supportedEncodings(request.header("Accept-Encoding"));
+                if (kept.isEmpty()) request.removeHeader("Accept-Encoding"); else request.setHeader("Accept-Encoding", kept);
+            }
+            if (stripWsExtensions && isWebSocketUpgrade(request)) request.removeHeader("Sec-WebSocket-Extensions");
+            if (unpackRequests) unpackRequestBody(request);
+            if (http10) {
+                String sl = request.startLine().replace("HTTP/1.1", "HTTP/1.0");
+                byte[] reqRaw = request.raw();
+                byte[] rest = Bytes.slice(reqRaw,
+                        Bytes.indexOf(reqRaw, Bytes.bytes("\n")) + 1, reqRaw.length);
+                request.setRaw(Bytes.concat(Bytes.bytes(sl + "\r\n"), rest));
+            }
+
+            HttpMessage original = request.copy();
+            final boolean rulesOn = rulesApply(matchReplaceInScopeOnly, svc, request);
+            if (rulesOn) MatchReplaceRule.applyAll(matchReplace, request, true);
+
+            boolean wasIntercepted = false;
+            boolean wasModified = !Arrays.equals(original.raw(), request.raw());
+
+            if (interceptingEnabled && interceptRequests
+                    && ProxyRule.evaluateChain(requestRules, svc, request, null, "", false, wasModified, ctx.scope())) {
+                wasIntercepted = true;
+                InterceptQueue.Pending p = new InterceptQueue.Pending(svc, request, true, null);
+                InterceptQueue.Action a = intercept.submit(p);
+                if (a == InterceptQueue.Action.DROP) {
+                    intercept.completed(p);
+                    return false;
+                }
+                if (p.editedBytes() != null) {
+                    request.setRaw(p.editedBytes());
+                    wasModified = true;
+                    if (fixRequestNewlines) request.setRaw(tidyTrailingNewlines(request.raw()));
+                    if (updateContentLengthRequests) request.updateContentLength();
+                }
+                intercept.completed(p);
+            }
+
+            // A WebSocket upgrade leaves HTTP behind: hand the connection to the
+            // relay, which streams and records frames both ways until it closes.
+            if (isWebSocketUpgrade(request)) {
+                handleWebSocket(request, in, out, svc, client.getLocalPort(), client, readSide, profileTag);
+                return false;
+            }
+
+            LogEntry entry = new LogEntry("proxy", svc, request);
+            entry.setListenerPort(client.getLocalPort());
+            applyProfileTag(entry);
+            // The pre-edit request is kept only when something changed it, as
+            // the response side does below: an unmodified original would just
+            // duplicate the bytes the entry already holds, for every entry.
+            if (wasModified) entry.setOriginalRequest(original);
+            entry.setEdited(wasModified);
+
+            HttpClient.Options opt = new HttpClient.Options();
+            opt.updateContentLength = false;
+            opt.unpackGzip = unpackGzip;
+            opt.followRedirects = false;
+            opt.session = ctx.sessions();
+            opt.sessionTool = "proxy";
+            long t0 = System.currentTimeMillis();
+            HttpClient.Result res = new HttpClient().send(svc, request, opt);
+            entry.setDurationMillis(System.currentTimeMillis() - t0);
+            entry.setRemoteIp(res.remoteIp);
+
+            if (!res.ok()) {
+                entry.setError(res.error);
+                logEntry(entry, svc, request);
+                writeError(out, res.error);
+                return false;
+            }
+
+            HttpMessage response = res.response;
+            // Keep the server's response as it arrived, so the scanner audits
+            // the real headers even when response modification or security-header
+            // stripping changes what the browser is handed.
+            HttpMessage serverResponse = response.copy();
+            if (rulesOn) MatchReplaceRule.applyAll(matchReplace, response, false);
+            applyResponseModification(response);
+            stripSecurityResponseHeaders(response);
+            if (!Arrays.equals(serverResponse.raw(), response.raw())) {
+                entry.setOriginalResponse(serverResponse);
+            }
+
+            if (interceptingEnabled && interceptResponses
+                    && ProxyRule.evaluateChain(responseRules, svc, request, response,
+                                               res.remoteIp, wasIntercepted, wasModified, ctx.scope())) {
+                InterceptQueue.Pending p = new InterceptQueue.Pending(svc, response, false, request);
+                InterceptQueue.Action a = intercept.submit(p);
+                if (a == InterceptQueue.Action.DROP) {
+                    intercept.completed(p);
+                    return false;
+                }
+                if (p.editedBytes() != null) {
+                    response.setRaw(p.editedBytes());
+                    if (updateContentLengthResponses) response.updateContentLength();
+                }
+                intercept.completed(p);
+            }
+
+            entry.setResponse(response);
+            logEntry(entry, svc, request);
+
+            // What the browser is handed may differ in protocol and connection handling from what is recorded.
+            if (http10Responses || closeResponses) {
+                response = response.copy();
+                if (closeResponses) response.setHeader("Connection", "close");
+                if (http10Responses && response.startLine().startsWith("HTTP/1.1")) {
+                    byte[] rawResponse = response.raw();
+                    int eol = Bytes.indexOf(rawResponse, Bytes.bytes("\n"));
+                    if (eol > 0) response.setRaw(Bytes.concat(Bytes.bytes(response.startLine().replaceFirst("HTTP/1\\.1", "HTTP/1.0") + "\r\n"),
+                            Bytes.slice(rawResponse, eol + 1, rawResponse.length)));
+                }
+            }
+            // A response with no Content-Length and no chunked encoding is delimited
+            // by the connection closing. Handing it on over a kept connection leaves
+            // the browser unable to tell where the body ended, and the next response
+            // is read as part of it. So say so, and let the connection close with it.
+            boolean keep = keepConnectionAfter(request, response);
+            if (!keep) {
+                response = response.copy();
+                response.setHeader("Connection", "close");
+            }
+            out.write(response.raw());
+            out.flush();
+            return keep;
+        }
+
+        /** Handle a TLS connection that negotiated ALPN {@code h2}. */
+        private void handleHttp2(SSLSocket tls, HttpService known) throws IOException {
+            Http2ProxyCodec.Connection h2 = new Http2ProxyCodec.Connection(
+                    tls, known, this::processHttp2Exchange);
+            activeH2Connections.add(h2);
+            try {
+                h2.run();
+            } finally {
+                activeH2Connections.remove(h2);
+            }
+        }
+
+        /**
+         * Process one decoded HTTP/2 request stream through redirection, local
+         * endpoints, Match/Replace, InterceptQueue, upstream forwarding (HTTP/2
+         * when supported, else clean HTTP/1.1 translation), response modification,
+         * and MessageStore/PassiveEngine logging.
+         */
+        private Http2ProxyCodec.ExchangeOutcome processHttp2Exchange(
+                HttpService known, HttpMessage request, HttpClient.Cancel cancel) {
+            HttpService svc = known;
+            if (svc == null) {
+                String hostHeader = request.header("Host");
+                if (hostHeader == null) return Http2ProxyCodec.ExchangeOutcome.response(
+                        buildErrorResponse("no Host header in request"));
+                svc = parseHostHeader(hostHeader, true);
+            }
+            if (cfg.redirectHost != null && !cfg.redirectHost.isBlank()) {
+                svc = new HttpService(cfg.redirectHost,
+                        cfg.redirectPort > 0 ? cfg.redirectPort : svc.port(), svc.secure());
+            }
+
+            if (isLocalRequest(request, svc)) {
+                if (disableWebInterface) {
+                    return Http2ProxyCodec.ExchangeOutcome.response(
+                            new HttpMessage(Bytes.bytes("HTTP/2 404\r\ncontent-length: 0\r\n\r\n")));
+                }
+                String p = request.path();
+                return Http2ProxyCodec.ExchangeOutcome.response(
+                        p.startsWith("/show/") ? buildShowResponse(p) : buildCertificateResponse(p));
+            }
+
+            byte[] staged = pendingShowByUrl.remove(svc.url() + request.requestTarget());
+            if (staged != null) {
+                return Http2ProxyCodec.ExchangeOutcome.response(new HttpMessage(staged));
+            }
+
+            if (stripProxyHeaders) stripProxyHeaders(request);
+            if (removeUnsupportedEncodings && request.header("Accept-Encoding") != null) {
+                String kept = supportedEncodings(request.header("Accept-Encoding"));
+                if (kept.isEmpty()) request.removeHeader("Accept-Encoding");
+                else request.setHeader("Accept-Encoding", kept);
+            }
+            if (unpackRequests) unpackRequestBody(request);
+
+            HttpMessage original = request.copy();
+            final boolean rulesOn = rulesApply(matchReplaceInScopeOnly, svc, request);
+            if (rulesOn) MatchReplaceRule.applyAll(matchReplace, request, true);
+
+            boolean wasIntercepted = false;
+            boolean wasModified = !Arrays.equals(original.raw(), request.raw());
+
+            if (interceptingEnabled && interceptRequests
+                    && ProxyRule.evaluateChain(requestRules, svc, request, null, "", false, wasModified, ctx.scope())) {
+                wasIntercepted = true;
+                InterceptQueue.Pending p = new InterceptQueue.Pending(svc, request, true, null);
+                InterceptQueue.Action a = intercept.submit(p);
+                if (a == InterceptQueue.Action.DROP) {
+                    intercept.completed(p);
+                    return Http2ProxyCodec.ExchangeOutcome.dropped();
+                }
+                if (p.editedBytes() != null) {
+                    request.setRaw(p.editedBytes());
+                    wasModified = true;
+                    if (fixRequestNewlines) request.setRaw(tidyTrailingNewlines(request.raw()));
+                    if (updateContentLengthRequests) request.updateContentLength();
+                }
+                intercept.completed(p);
+            }
+
+            LogEntry entry = new LogEntry("proxy", svc, request);
+            entry.setListenerPort(client.getLocalPort());
+            applyProfileTag(entry);
+            if (wasModified) entry.setOriginalRequest(original);
+            entry.setEdited(wasModified);
+
+            HttpClient.Options opt = new HttpClient.Options();
+            opt.updateContentLength = false;
+            opt.unpackGzip = unpackGzip;
+            opt.followRedirects = false;
+            opt.session = ctx.sessions();
+            opt.sessionTool = "proxy";
+            opt.cancel = cancel;
+
+            HttpMessage wireRequest;
+            if (!http10 && !closeRequests && !HttpClient.rerouted(svc, opt) && canUseHttp2Upstream(svc, request)) {
+                opt.mode = HttpMode.AUTO;
+                wireRequest = request;
+            } else {
+                opt.mode = HttpMode.HTTP_1;
+                wireRequest = toHttp1WireRequest(request, svc, http10, closeRequests);
+            }
+
+            long t0 = System.currentTimeMillis();
+            HttpClient.Result res = new HttpClient().send(svc, wireRequest, opt);
+            entry.setDurationMillis(System.currentTimeMillis() - t0);
+            entry.setRemoteIp(res.remoteIp);
+
+            if (!res.ok()) {
+                entry.setError(res.error);
+                logEntry(entry, svc, request);
+                if (suppressErrors) return Http2ProxyCodec.ExchangeOutcome.suppressedError();
+                return Http2ProxyCodec.ExchangeOutcome.response(buildErrorResponse(res.error));
+            }
+
+            HttpMessage response = res.response;
+            HttpMessage serverResponse = response.copy();
+            if (rulesOn) MatchReplaceRule.applyAll(matchReplace, response, false);
+            applyResponseModification(response);
+            stripSecurityResponseHeaders(response);
+            if (!Arrays.equals(serverResponse.raw(), response.raw())) {
+                entry.setOriginalResponse(serverResponse);
+            }
+
+            if (interceptingEnabled && interceptResponses
+                    && ProxyRule.evaluateChain(responseRules, svc, request, response,
+                                               res.remoteIp, wasIntercepted, wasModified, ctx.scope())) {
+                InterceptQueue.Pending p = new InterceptQueue.Pending(svc, response, false, request);
+                InterceptQueue.Action a = intercept.submit(p);
+                if (a == InterceptQueue.Action.DROP) {
+                    intercept.completed(p);
+                    return Http2ProxyCodec.ExchangeOutcome.dropped();
+                }
+                if (p.editedBytes() != null) {
+                    response.setRaw(p.editedBytes());
+                    if (updateContentLengthResponses) response.updateContentLength();
+                }
+                intercept.completed(p);
+            }
+
+            entry.setResponse(response);
+            logEntry(entry, svc, request);
+            return Http2ProxyCodec.ExchangeOutcome.response(response);
+        }
+
+        private HttpMessage buildShowResponse(String path) {
+            String token = path.substring("/show/".length());
+            int slash = token.indexOf('/');
+            if (slash >= 0) token = token.substring(0, slash);
+            Staged s = showByToken.get(token);
+            if (s == null) {
+                byte[] b = Bytes.bytes("<html><body><h2>Axiom Suite</h2>"
+                        + "<p>This response is no longer staged for viewing.</p></body></html>");
+                return new HttpMessage(Bytes.concat(Bytes.bytes("HTTP/2 404\r\ncontent-type: text/html; charset=utf-8\r\n"
+                        + "content-length: " + b.length + "\r\n\r\n"), b));
+            }
+            if (s.url == null) return new HttpMessage(s.bytes);
+            pendingShowByUrl.put(s.url, s.bytes);
+            return new HttpMessage(Bytes.bytes("HTTP/2 302\r\nlocation: " + s.url + "\r\ncontent-length: 0\r\n\r\n"));
+        }
+
+        private HttpMessage buildCertificateResponse(String path) {
+            try {
+                if (path.equals("/cert/pem") || path.startsWith("/cert/pem/")) {
+                    byte[] pem = Bytes.bytes(ca.caCertificatePem());
+                    return new HttpMessage(Bytes.concat(Bytes.bytes("HTTP/2 200\r\n"
+                            + "content-type: application/x-pem-file\r\n"
+                            + "content-disposition: attachment; filename=\"axiom-ca.pem\"\r\n"
+                            + "content-length: " + pem.length + "\r\n\r\n"), pem));
+                } else if (path.equals("/cert") || path.equals("/cert/")
+                        || path.startsWith("/cert/der") || path.startsWith("/cert/download")) {
+                    byte[] der = ca.caCertificateDer();
+                    return new HttpMessage(Bytes.concat(Bytes.bytes("HTTP/2 200\r\n"
+                            + "content-type: application/x-x509-ca-cert\r\n"
+                            + "content-disposition: attachment; filename=\"axiom-ca.der\"\r\n"
+                            + "content-length: " + der.length + "\r\n\r\n"), der));
+                } else {
+                    StartPage.Page page = StartPage.page(path);
+                    return new HttpMessage(Bytes.concat(Bytes.bytes("HTTP/2 200\r\n"
+                            + page.headers() + "\r\n"), page.body()));
+                }
+            } catch (Exception e) {
+                return buildErrorResponse("certificate error: " + e.getMessage());
+            }
+        }
+
+        private HttpMessage buildErrorResponse(String message) {
+            String safe = message == null ? "proxy error" : message.replace("<", "&lt;");
+            byte[] b = Bytes.bytes("<html><body><h2>Axiom Suite proxy error</h2><p>" + safe + "</p></body></html>");
+            return new HttpMessage(Bytes.concat(Bytes.bytes("HTTP/2 502\r\ncontent-type: text/html\r\n"
+                    + "content-length: " + b.length + "\r\n\r\n"), b));
+        }
+
+        private boolean isLocalRequest(HttpMessage req, HttpService svc) {
+            String h = svc.host() == null ? "" : svc.host().toLowerCase(Locale.ROOT);
+            return h.equals("axiom") || h.equals("axiom.proxy")
+                || h.equals("opensuite") || h.equals("opensuite.proxy")
+                || ((h.equals("localhost") || h.equals("127.0.0.1")) && svc.port() == cfg.port);
+        }
+
+        private void serveShow(OutputStream out, String path) throws Exception {
+            String token = path.substring("/show/".length());
+            int slash = token.indexOf('/');
+            if (slash >= 0) token = token.substring(0, slash);
+            Staged s = showByToken.get(token);
+            if (s == null) {
+                byte[] b = Bytes.bytes("<html><body><h2>Axiom Suite</h2>"
+                        + "<p>This response is no longer staged for viewing.</p></body></html>");
+                out.write(Bytes.bytes("HTTP/1.1 404 Not Found\r\nContent-Type: text/html; charset=utf-8\r\n"
+                        + "Content-Length: " + b.length + "\r\nConnection: close\r\n\r\n"));
+                out.write(b);
+                out.flush();
+                return;
+            }
+            if (s.url == null) {
+                // No genuine URL to show; serve the captured bytes directly.
+                out.write(s.bytes);
+                out.flush();
+                return;
+            }
+            // Arm the one-shot and send the browser to the genuine URL.
+            pendingShowByUrl.put(s.url, s.bytes);
+            String head = "HTTP/1.1 302 Found\r\nLocation: " + s.url
+                    + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            out.write(Bytes.bytes(head));
+            out.flush();
+        }
+
+        private void serveCertificate(OutputStream out, String path) throws Exception {
+            if (path.equals("/cert/pem") || path.startsWith("/cert/pem/")) {
+                byte[] pem = Bytes.bytes(ca.caCertificatePem());
+                String head = "HTTP/1.1 200 OK\r\n"
+                        + "Content-Type: application/x-pem-file\r\n"
+                        + "Content-Disposition: attachment; filename=\"axiom-ca.pem\"\r\n"
+                        + "Content-Length: " + pem.length + "\r\n"
+                        + "Connection: close\r\n\r\n";
+                out.write(Bytes.bytes(head));
+                out.write(pem);
+            } else if (path.equals("/cert") || path.equals("/cert/")
+                    || path.startsWith("/cert/der") || path.startsWith("/cert/download")) {
+                byte[] der = ca.caCertificateDer();
+                String head = "HTTP/1.1 200 OK\r\n"
+                        + "Content-Type: application/x-x509-ca-cert\r\n"
+                        + "Content-Disposition: attachment; filename=\"axiom-ca.der\"\r\n"
+                        + "Content-Length: " + der.length + "\r\n"
+                        + "Connection: close\r\n\r\n";
+                out.write(Bytes.bytes(head));
+                out.write(der);
+            } else {
+                StartPage.Page page = StartPage.page(path);
+                out.write(Bytes.bytes("HTTP/1.1 200 OK\r\n" + page.headers() + "Connection: close\r\n\r\n"));
+                out.write(page.body());
+            }
+            out.flush();
+        }
+
+        private void writeError(OutputStream out, String message) {
+            // "Suppress error messages in browser": the connection is closed with nothing said.
+            if (suppressErrors) return;
+            try {
+                String body = "<html><body><h2>Axiom Suite proxy error</h2><p>"
+                        + message.replace("<", "&lt;") + "</p></body></html>";
+                byte[] b = Bytes.bytes(body);
+                out.write(Bytes.bytes("HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/html\r\n"
+                        + "Content-Length: " + b.length + "\r\nConnection: close\r\n\r\n"));
+                out.write(b);
+                out.flush();
+            } catch (IOException ignored) {}
+        }
+    }
+
+    void applyResponseModification(HttpMessage response) {
+        if (removeSecureFlag) {
+            // Cookies the server marks Secure are sent over plain HTTP too once the flag is gone.
+            java.util.List<String> cookies = response.headers("Set-Cookie");
+            boolean changed = false;
+            java.util.List<String> rewritten = new java.util.ArrayList<>();
+            for (String c : cookies) {
+                String r = c.replaceAll("(?i);\\s*secure(?=\\s*(;|$))", "");
+                changed |= !r.equals(c);
+                rewritten.add(r);
+            }
+            if (changed) {
+                response.removeHeader("Set-Cookie");
+                StringBuilder head = new StringBuilder(response.headerText().replaceAll("(\r?\n)+$", ""));
+                for (String c : rewritten) head.append("\r\nSet-Cookie: ").append(c);
+                response.setRaw(Bytes.concat(Bytes.bytes(head + "\r\n\r\n"), response.body()));
+            }
+        }
+        if (!unhideHiddenFields && !enableDisabledFields && !removeLengthLimits
+                && !removeJsValidation && !removeAllJavaScript && !removeObjectTags && !httpsLinksToHttp) return;
+        if (!"HTML".equals(response.mimeType())) return;
+        String b = response.bodyText();
+        if (httpsLinksToHttp)
+            b = b.replaceAll("(?i)((?:href|src|action)\\s*=\\s*[\"']?)https://", "$1http://");
+        if (unhideHiddenFields && highlightUnhidden)
+            b = b.replaceAll("(?i)type\\s*=\\s*([\"']?)hidden\\1", "type=$1text$1 style=$1border:2px solid #e8590c;background:#fff4e6$1 title=$1hidden field$1");
+        else if (unhideHiddenFields)
+            b = b.replaceAll("(?i)type\\s*=\\s*([\"']?)hidden\\1", "type=$1text$1");
+        if (enableDisabledFields)
+            b = b.replaceAll("(?i)\\s+disabled(\\s*=\\s*[\"']?[^\"'>\\s]*[\"']?)?", "");
+        if (removeLengthLimits)
+            b = b.replaceAll("(?i)\\s+maxlength\\s*=\\s*[\"']?\\d+[\"']?", "");
+        if (removeJsValidation)
+            b = b.replaceAll("(?i)\\s+onsubmit\\s*=\\s*\"[^\"]*\"", "");
+        if (removeObjectTags)
+            b = b.replaceAll("(?is)<object.*?</object>", "").replaceAll("(?i)<embed[^>]*>", "");
+        if (removeAllJavaScript) {
+            b = b.replaceAll("(?is)<script.*?</script>", "");
+            b = b.replaceAll("(?i)\\s+on[a-z]+\\s*=\\s*\"[^\"]*\"", "");
+        }
+        response.setBody(Bytes.bytes(b));
+        response.setHeader("Content-Length", String.valueOf(response.body().length));
+    }
+
+    private static final String[] SECURITY_RESPONSE_HEADERS = {
+        "Content-Security-Policy",
+        "Content-Security-Policy-Report-Only",
+        "X-XSS-Protection",
+        "Cross-Origin-Opener-Policy",
+        "Cross-Origin-Embedder-Policy",
+        "Cross-Origin-Resource-Policy",
+        "X-WebKit-CSP",
+    };
+
+    private void stripSecurityResponseHeaders(HttpMessage response) {
+        if (!stripSecurityHeaders) return;
+        for (String h : SECURITY_RESPONSE_HEADERS) response.removeHeader(h);
+        // Deliberately no change to the CORS headers. A genuine cross-origin
+        // misconfiguration is exploitable in a normal browser against the
+        // server's real Access-Control-Allow-Origin and -Allow-Credentials
+        // headers, so forging those here would only manufacture a finding the
+        // target does not actually have.
+    }
+
+    private static boolean canUseHttp2Upstream(HttpService svc, HttpMessage req) {
+        if (svc == null || req == null) return false;
+        String authority = svc.defaultPort() ? svc.host() : svc.host() + ":" + svc.port();
+        String host = req.header("Host");
+        if (host != null && !host.isBlank()) {
+            String trimmed = host.trim();
+            boolean matches = trimmed.equalsIgnoreCase(authority)
+                    || (svc.defaultPort() && trimmed.equalsIgnoreCase(svc.host() + ":" + svc.port()))
+                    || (!svc.defaultPort() && trimmed.equalsIgnoreCase(svc.host()));
+            if (!matches) return false;
+        }
+        try {
+            String scheme = svc.secure() ? "https" : "http";
+            String pq = req.path() + (req.query().isEmpty() ? "" : "?" + req.query());
+            if (pq.isEmpty()) pq = "/";
+            URI.create(scheme + "://" + authority + pq);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static HttpMessage toHttp1WireRequest(HttpMessage request, HttpService svc,
+                                                  boolean useHttp10, boolean closeConnection) {
+        HttpMessage copy = request.copy();
+        String sl = copy.startLine();
+        String targetVer = useHttp10 ? "HTTP/1.0" : "HTTP/1.1";
+        String rewritten = sl;
+        if (sl.endsWith(" HTTP/2.0")) {
+            rewritten = sl.substring(0, sl.length() - " HTTP/2.0".length()) + " " + targetVer;
+        } else if (sl.endsWith(" HTTP/2")) {
+            rewritten = sl.substring(0, sl.length() - " HTTP/2".length()) + " " + targetVer;
+        } else if (useHttp10 && sl.endsWith(" HTTP/1.1")) {
+            rewritten = sl.substring(0, sl.length() - " HTTP/1.1".length()) + " HTTP/1.0";
+        }
+        if (!rewritten.equals(sl)) {
+            byte[] raw = copy.raw();
+            int nl = Bytes.indexOf(raw, Bytes.bytes("\n"));
+            if (nl >= 0) {
+                copy.setRaw(Bytes.concat(Bytes.bytes(rewritten + "\r\n"),
+                        Bytes.slice(raw, nl + 1, raw.length)));
+            }
+        }
+        if (copy.header("Host") == null && svc != null) {
+            String authority = svc.defaultPort() ? svc.host() : svc.host() + ":" + svc.port();
+            copy.setHeader("Host", authority);
+        }
+        if (closeConnection) copy.setHeader("Connection", "close");
+        if (copy.body().length > 0 && copy.header("Content-Length") == null && copy.header("Transfer-Encoding") == null) {
+            copy.setHeader("Content-Length", String.valueOf(copy.body().length));
+        }
+        return copy;
+    }
+
+    private static HttpService parseHostHeader(String hostHeader, boolean secure) {
+        String h = hostHeader.trim();
+        int port = secure ? 443 : 80;
+        int c = h.lastIndexOf(':');
+        if (c > 0 && c > h.lastIndexOf(']')) {
+            try { port = Integer.parseInt(h.substring(c + 1).trim()); h = h.substring(0, c); }
+            catch (Exception ignored) {}
+        }
+        return new HttpService(h, port, secure);
+    }
+
+    /** Read bytes up to and including the header terminator. */
+    /**
+     * Whether an HTTP exchange or WebSocket connection to {@code svc} / {@code request}
+     * should be recorded according to {@code dontLog}, restore/transition state, and
+     * the target-scope out-of-scope logging setting.
+     */
+    boolean shouldLog(HttpService svc, HttpMessage request) {
+        if (dontLog || ctx.restoring() || ctx.isTransitionBlocked()) return false;
+        String path = request == null ? "/" : request.path();
+        boolean inScope;
+        try {
+            inScope = ctx.evaluateScope(opensuite.core.Scope.Operation.PASSIVE_COLLECTION, svc, path).allowed();
+        } catch (RuntimeException e) {
+            inScope = false;
+        }
+        return inScope || logOutOfScope;
+    }
+
+    /**
+     * Record an exchange, HTTP or WebSocket handshake alike. With no scope
+     * defined nothing is out of scope, so everything is recorded whatever the
+     * out-of-scope setting says.
+     */
+    private void logEntry(LogEntry entry, HttpService svc, HttpMessage request) {
+        if (!shouldLog(svc, request)) return;
+        ctx.store().add(entry);
+        ctx.siteMapChanged(entry);
+        if (observer != null) observer.exchangeLogged(entry);
+    }
+
+    /** A request body sent gzip or deflate encoded, unpacked so it can be read and edited. */
+    static void unpackRequestBody(HttpMessage request) { unpackRequestBody(request, MAX_UNPACKED); }
+
+    /** The most a packed request body may unpack to; a bigger one is passed on as it came. */
+    static final int MAX_UNPACKED = 64 * 1024 * 1024;
+
+    static void unpackRequestBody(HttpMessage request, int max) {
+        String enc = request.header("Content-Encoding");
+        if (enc == null || request.body().length == 0) return;
+        String e = enc.trim().toLowerCase(java.util.Locale.ROOT);
+        if (!(e.equals("gzip") || e.equals("x-gzip") || e.equals("deflate"))) return;
+        try {
+            // Bounded, for each body and for all being unpacked at once, so small packed bodies cannot
+            // be made to fill the memory. One that does not fit goes on packed, not cut short.
+            byte[] plain = opensuite.core.HttpClient.decodeBody(e, request.body(), max);
+            if (plain == null) return;
+            request.setBody(plain);
+            request.removeHeader("Content-Encoding");
+            request.setHeader("Content-Length", String.valueOf(plain.length));
+        } catch (java.io.IOException ignored) {
+            // Not what it claimed to be: left as it arrived.
+        }
+    }
+
+    /**
+     * Take out the headers meant for the proxy itself. A client that asked the
+     * proxy to keep its connection open, and said nothing of the connection to
+     * the server, is taken to want the same there: the request goes on with
+     * "Connection: keep-alive".
+     */
+    static void stripProxyHeaders(HttpMessage request) {
+        String kept = request.header("Proxy-Connection");
+        request.removeHeader("Proxy-Connection");
+        request.removeHeader("Proxy-Authorization");
+        if (kept != null && kept.toLowerCase(java.util.Locale.ROOT).contains("keep-alive")
+                && request.header("Connection") == null) {
+            request.setHeader("Connection", "keep-alive");
+        }
+    }
+
+    private static boolean isWebSocketUpgrade(HttpMessage request) {
+        String up = request.header("Upgrade");
+        String con = request.header("Connection");
+        return up != null && up.toLowerCase(java.util.Locale.ROOT).contains("websocket")
+                && con != null && con.toLowerCase(java.util.Locale.ROOT).contains("upgrade");
+    }
+
+    /**
+     * Relay an upgraded WebSocket: forward the handshake to the upstream server,
+     * return its 101 to the browser, then stream frames both ways through the
+     * {@link WebSocketConnection} relay until either side closes.
+     */
+    private void handleWebSocket(HttpMessage request, InputStream clientIn, OutputStream clientOut, HttpService svc, int listenerPort,
+                                 java.net.Socket client, java.net.Socket readSide, ProfileTag profileTag) {
+        java.net.Socket up = null;
+        try {
+            // The connect and read timeouts bound the handshake (including a
+            // TLS handshake stalled before it starts): an upstream that accepts
+            // and then says nothing must not hold this thread and its
+            // connection permit forever. The read timeout is lifted below,
+            // once the upgrade completes, because WebSockets idle between frames.
+            up = HttpClient.openSocket(svc, 15000, 15000);
+            OutputStream upOut = up.getOutputStream();
+            InputStream upIn = new BufferedInputStream(up.getInputStream(), 32768);
+            upOut.write(request.raw());
+            upOut.flush();
+
+            byte[] respHead = readHead(upIn);
+            if (respHead.length == 0) return;
+            HttpMessage resp = new HttpMessage(respHead);
+            clientOut.write(resp.raw());
+            clientOut.flush();
+
+            LogEntry entry = new LogEntry("proxy", svc, request);
+            entry.setListenerPort(listenerPort);
+            applyProfileTag(entry, profileTag);
+            entry.setResponse(resp);
+            logEntry(entry, svc, request);   // same scope rule as every other exchange
+
+            if (resp.statusCode() != 101) return; // server declined the upgrade
+            up.setSoTimeout(0); // upgraded: frames may idle indefinitely in either direction
+            readSide.setSoTimeout(0); // a push-only WebSocket can sit silent longer than the idle timeout
+            if (shouldLog(svc, request)) {
+                ctx.alert("proxy", "WebSocket connected to " + svc.host());
+            }
+            WebSocketConnection relay = new WebSocketConnection(ctx, svc, clientOut, upOut,
+                    rulesApply(wsMatchReplaceInScopeOnly, svc, request) ? wsMatchReplace : List.of());
+            relay.setHandshakeRequest(request);
+            relay.setListenerPort(listenerPort);
+            relay.setLogPolicy(() -> shouldLog(svc, request));
+            relay.setClientSide(client);   // the raw socket, so closing it also ends a TLS read blocked above it
+            relay.run(clientIn, upIn);
+        } catch (Exception e) {
+            ctx.alert("proxy", "WebSocket relay error: " + e.getMessage());
+        } finally {
+            if (up != null) try { up.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    private static void applyProfileTag(LogEntry entry, ProfileTag tag) {
+        if (tag == null || entry == null) return;
+        String color = tag.highlightColor();
+        if (color != null && !color.isEmpty()
+                && (entry.highlight() == null || entry.highlight().isEmpty())) {
+            entry.setHighlight(color);
+        }
+        String marker = "[profile:" + tag.slug() + "]";
+        String existing = entry.notes();
+        if (existing == null || existing.isBlank()) {
+            entry.setNotes(marker);
+        } else if (!existing.contains(marker)) {
+            entry.setNotes(marker + " " + existing);
+        }
+    }
+
+    /** The most a request or response head may hold; one longer is refused, not cut. */
+    static final int MAX_HEAD = opensuite.core.ResourceBudgets.MAX_PROXY_HEAD_BYTES;
+
+    /** How long one head may take to arrive in all, from its first byte, however steadily it trickles. */
+    static volatile long headDeadlineMs = 120_000;
+
+    /**
+     * Whether the browser's connection may carry another exchange after this
+     * response. It may when the response's end is marked by its own bytes and
+     * neither side asked to close.
+     */
+    static boolean keepConnectionAfter(HttpMessage request, HttpMessage response) {
+        String conn = response.header("Connection");
+        boolean serverCloses = conn != null && conn.toLowerCase(Locale.ROOT).contains("close");
+        return hasBodyFraming(request, response) && !serverCloses;
+    }
+
+    /**
+     * Whether the response's end is marked by its own bytes: a Content-Length, a
+     * chunked body, or a status and method that carry no body at all. When it is
+     * not, only the connection closing ends it.
+     */
+    static boolean hasBodyFraming(HttpMessage request, HttpMessage response) {
+        int status = response.statusCode();
+        if ("HEAD".equalsIgnoreCase(request.method())) return true;
+        if (status == 204 || status == 304 || (status >= 100 && status < 200)) return true;
+        return response.header("Content-Length") != null || response.header("Transfer-Encoding") != null;
+    }
+
+    /** A head longer than {@link #MAX_HEAD} or exceeding header field count limits. */
+    static final class HeadTooLarge extends IOException {
+        HeadTooLarge() { super("the head is longer than " + MAX_HEAD + " bytes or exceeds header count limit"); }
+    }
+
+    /** Ambiguous, invalid or incomplete request framing rejected fail-closed with 400. */
+    static final class MalformedFramingException extends IOException {
+        MalformedFramingException(String message) { super(message); }
+    }
+
+    /** Refuse a request whose head is too long: say so and let the connection close. */
+    private static void refuseHead(OutputStream out) {
+        try {
+            out.write(Bytes.bytes("HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+            out.flush();
+        } catch (IOException ignored) { /* the client has gone */ }
+    }
+
+    static byte[] readHead(InputStream in) throws IOException {
+        // An overall deadline on top of the socket's idle timeout: the
+        // timeout restarts on every byte, so a head trickled a byte at a
+        // time just inside it would otherwise hold this connection and its
+        // permit indefinitely. Past the deadline the head is abandoned,
+        // exactly as when the idle timeout fires. The clock starts with the
+        // first byte, so a kept connection waiting for its next request, or
+        // a slow server thinking about its answer, is left to the idle timeout.
+        long deadline = 0;
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        int consecutive = 0;
+        while (true) {
+            if (deadline != 0 && System.nanoTime() > deadline) return new byte[0];
+            int b;
+            try { b = in.read(); } catch (SocketTimeoutException e) { return new byte[0]; }
+            if (b < 0) break;
+            if (deadline == 0) deadline = System.nanoTime() + headDeadlineMs * 1_000_000L;
+            buf.write(b);
+            if (b == 10) {
+                consecutive++;
+                if (consecutive == 2) break;
+            } else if (b != 13) {
+                consecutive = 0;
+            }
+            if (buf.size() > MAX_HEAD) throw new HeadTooLarge();
+        }
+        if (consecutive < 2) return new byte[0];
+        byte[] head = buf.toByteArray();
+        if (opensuite.core.ResourceBudgets.countHeaderFields(head) > opensuite.core.ResourceBudgets.MAX_HTTP_HEADER_COUNT) {
+            throw new HeadTooLarge();
+        }
+        return head;
+    }
+
+    /** Read a request body framed by Content-Length or chunked encoding.
+     *  A size claimed in the framing is never trusted for allocation: the
+     *  body is streamed through a small buffer, so a bogus Content-Length or
+     *  chunk header from a client costs nothing beyond the bytes that
+     *  actually arrive. Conflicting or malformed framing fails closed. */
+    private static byte[] readBody(InputStream in, HttpMessage head) throws IOException {
+        List<String> teList = head.headers("Transfer-Encoding");
+        List<String> clList = head.headers("Content-Length");
+        if (!teList.isEmpty() && !clList.isEmpty()) {
+            throw new MalformedFramingException("ambiguous Transfer-Encoding with Content-Length");
+        }
+        if (!teList.isEmpty()) {
+            if (!"chunked".equals(HttpClient.lastCoding(teList))) {
+                throw new MalformedFramingException("unsupported Transfer-Encoding");
+            }
+            HttpClient.CappedBody out = new HttpClient.CappedBody(HttpClient.bodyLimit());
+            byte[] buf = new byte[8192];
+            while (true) {
+                String sz = HttpClient.readChunkLine(in);
+                if (sz == null) throw new MalformedFramingException("truncated chunked request");
+                sz = sz.trim();
+                int semi = sz.indexOf(';');
+                if (semi >= 0) sz = sz.substring(0, semi);
+                String hex = sz.trim();
+                if (hex.isEmpty() || !isHexDigits(hex)) throw new MalformedFramingException("invalid chunk size");
+                long n;
+                try { n = Long.parseLong(hex, 16); } catch (Exception e) { throw new MalformedFramingException("invalid chunk size"); }
+                if (n < 0) throw new MalformedFramingException("negative chunk size");
+                out.write(Bytes.bytes(Long.toHexString(n) + "\r\n"));
+                if (n == 0) {
+                    String trailer;
+                    long trailerBytes = 0;
+                    while (true) {
+                        trailer = HttpClient.readChunkLine(in);
+                        if (trailer == null) throw new MalformedFramingException("incomplete chunked trailer");
+                        if (trailer.trim().isEmpty()) break;
+                        trailerBytes += trailer.length();
+                        if (trailerBytes > HttpClient.MAX_TRAILER_BYTES) {
+                            throw new IOException("trailer section longer than " + HttpClient.MAX_TRAILER_BYTES + " bytes");
+                        }
+                        out.write(Bytes.bytes((trailer.endsWith("\r")
+                                ? trailer.substring(0, trailer.length() - 1) : trailer) + "\r\n"));
+                    }
+                    out.write(Bytes.bytes("\r\n"));
+                    break;
+                }
+                long remaining = n;
+                while (remaining > 0) {
+                    int k = in.read(buf, 0, (int) Math.min(buf.length, remaining));
+                    if (k < 0) throw new MalformedFramingException("incomplete chunk payload");
+                    out.write(buf, 0, k);
+                    remaining -= k;
+                }
+                out.write(Bytes.bytes("\r\n"));
+                String crlf = HttpClient.readChunkLine(in);
+                if (crlf == null || (!crlf.isEmpty() && !"\r".equals(crlf))) {
+                    throw new MalformedFramingException("malformed chunk terminator");
+                }
+            }
+            return out.toByteArray();
+        }
+        if (clList.isEmpty()) return new byte[0];
+        String cl = HttpClient.oneContentLength(clList);
+        if (cl == null) throw new MalformedFramingException("conflicting or invalid Content-Length");
+        long n;
+        try { n = Long.parseLong(cl.trim()); } catch (Exception e) { throw new MalformedFramingException("invalid Content-Length"); }
+        if (n <= 0) return new byte[0];
+        HttpClient.CappedBody out = new HttpClient.CappedBody(HttpClient.bodyLimit());
+        byte[] buf = new byte[8192];
+        long remaining = n;
+        while (remaining > 0) {
+            int k = in.read(buf, 0, (int) Math.min(buf.length, remaining));
+            if (k < 0) throw new MalformedFramingException("incomplete Content-Length request body");
+            out.write(buf, 0, k);
+            remaining -= k;
+        }
+        return out.toByteArray();
+    }
+
+    private static boolean isHexDigits(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return false;
+        }
+        return true;
+    }
+}

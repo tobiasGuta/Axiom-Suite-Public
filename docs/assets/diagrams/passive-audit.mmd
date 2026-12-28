@@ -1,0 +1,15 @@
+flowchart TD
+  Log["New HTTP log entry"] --> OK("Eligible and in scope?")
+  OK -->|No| Skip["Outside the audit"]
+  OK -->|Yes| Queue("Queue has room?")
+  Queue -->|No| Drop["Dropped"]
+  Queue -->|Yes| Worker["Check version and prepare snapshot"]
+  Worker --> Eval["Run enabled rules within budget"]
+  Eval -->|Valid result| Merge("Existing issue key?")
+  Eval -->|No result| End["Update coverage counts"]
+  Merge -->|Yes| Fold["Update existing issue"]
+  Merge -->|No| One["Create issue"]
+  Fold --> End
+  One --> End
+  class Worker,Eval focus
+  class Drop warn

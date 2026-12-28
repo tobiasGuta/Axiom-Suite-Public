@@ -1,0 +1,16 @@
+# Documentation site configuration (Jekyll).
+#
+# Every page uses the custom layout in docs/_layouts/default.html.
+# The root README.md stays developer-facing and is excluded here.
+title: Axiom Suite
+description: Axiom Suite is a Java desktop workbench for inspecting HTTP and WebSocket traffic, reviewing passive observations and keeping project evidence.
+url: https://tobiasguta.github.io
+baseurl: /Axiom-Suite-Public
+repository_url: https://github.com/tobiasGuta/Axiom-Suite-Public
+permalink: pretty
+markdown: kramdown
+
+include:
+  - assets
+exclude:
+  - README.md

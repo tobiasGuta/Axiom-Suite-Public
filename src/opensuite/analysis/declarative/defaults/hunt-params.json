@@ -1,0 +1,114 @@
+{
+  "rules": [
+    {
+      "id": "AX-SIGNAL-HUNT-001",
+      "name": "Object Identifier Field",
+      "kind": "INVENTORY",
+      "category": "HUNT Parameters",
+      "severity": "INFO",
+      "confidence": "TENTATIVE",
+      "dedupeScope": "PARAMETER",
+      "matchType": "PARAM_NAME",
+      "skipStatic": true,
+      "skipRepeatedContext": true,
+      "paramNames": [
+        "user_id", "userid", "account_id", "accountid", "org_id", "orgid",
+        "tenant_id", "tenantid", "order_id", "orderid", "doc_id", "docid",
+        "file_id", "fileid", "profile_id", "profileid", "invoice_id", "invoiceid",
+        "member_id", "customer_id", "basket_id", "cart_id"
+      ],
+      "detail": "The field name suggests an object identifier.",
+      "testHint": "Use the request context to distinguish application input from descriptive metadata."
+    },
+    {
+      "id": "AX-SIGNAL-HUNT-002",
+      "name": "URL or Destination Field",
+      "kind": "INVENTORY",
+      "category": "HUNT Parameters",
+      "severity": "INFO",
+      "confidence": "TENTATIVE",
+      "dedupeScope": "PARAMETER",
+      "matchType": "PARAM_NAME",
+      "skipStatic": true,
+      "skipRepeatedContext": true,
+      "paramNames": [
+        "url", "uri", "callback", "webhook", "webhook_url", "fetch",
+        "proxy", "image_url", "imageurl", "avatar_url", "feed",
+        "import_url", "endpoint", "dest", "return_url", "redirect_uri"
+      ],
+      "detail": "The field name suggests a URL or destination.",
+      "testHint": "Use the request context to distinguish application input from descriptive metadata."
+    },
+    {
+      "id": "AX-SIGNAL-HUNT-003",
+      "name": "File or Path Field",
+      "kind": "INVENTORY",
+      "category": "HUNT Parameters",
+      "severity": "INFO",
+      "confidence": "TENTATIVE",
+      "dedupeScope": "PARAMETER",
+      "matchType": "PARAM_NAME",
+      "skipStatic": true,
+      "skipRepeatedContext": true,
+      "paramNames": [
+        "file", "filename", "filepath", "path", "template", "include",
+        "doc", "document", "download", "export", "folder", "page", "dir"
+      ],
+      "detail": "The field name suggests a file or path.",
+      "testHint": "Use the request context to distinguish application input from descriptive metadata."
+    },
+    {
+      "id": "AX-SIGNAL-HUNT-004",
+      "name": "Command or Expression Field",
+      "kind": "INVENTORY",
+      "category": "HUNT Parameters",
+      "severity": "INFO",
+      "confidence": "TENTATIVE",
+      "dedupeScope": "PARAMETER",
+      "matchType": "PARAM_NAME",
+      "skipStatic": true,
+      "skipRepeatedContext": true,
+      "paramNames": [
+        "tpl", "cmd", "command", "exec", "execute", "ping",
+        "eval", "expression", "expr", "calc", "run"
+      ],
+      "detail": "The field name suggests a command or expression.",
+      "testHint": "Use the request context to distinguish application input from descriptive metadata."
+    },
+    {
+      "id": "AX-SIGNAL-HUNT-005",
+      "name": "Role, Ownership or Billing Field",
+      "kind": "INVENTORY",
+      "category": "HUNT Parameters",
+      "severity": "INFO",
+      "confidence": "TENTATIVE",
+      "dedupeScope": "PARAMETER",
+      "matchType": "PARAM_NAME",
+      "skipStatic": true,
+      "skipRepeatedContext": true,
+      "paramNames": [
+        "role", "roles", "is_admin", "isadmin", "admin", "permissions",
+        "privilege", "privileges", "plan", "tier", "price", "discount",
+        "balance", "credit", "verified", "is_verified", "owner_id"
+      ],
+      "detail": "The field name suggests a role, ownership or billing attribute.",
+      "testHint": "Use the request context to distinguish application input from descriptive metadata."
+    },
+    {
+      "id": "AX-SIGNAL-HUNT-006",
+      "name": "Serialized state field",
+      "kind": "INVENTORY",
+      "category": "HUNT Parameters",
+      "severity": "INFO",
+      "confidence": "TENTATIVE",
+      "dedupeScope": "PARAMETER",
+      "matchType": "PARAM_NAME",
+      "skipStatic": true,
+      "paramNames": ["__viewstate", "viewstate", "serialized", "payload_b64"],
+      "requireValueMatch": true,
+      "paramValueRegex": "^(?:rO0AB|O:\\d+:\"|gASV)",
+      "detail": "Request parameter appears to carry serialized object data (Java/PHP/Python pickle/ViewState).",
+      "testHint": "Inspect the decoded payload in Decoder and check whether server-side deserialization validates integrity/MAC."
+    }
+  ]
+}
