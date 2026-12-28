@@ -59,6 +59,9 @@ if [ -z "${XAUTHORITY:-}" ] && [ -n "$ORIG_HOME" ] && [ -f "$ORIG_HOME/.Xauthori
     export XAUTHORITY="$ORIG_HOME/.Xauthority"
 fi
 PREFS="$(mktemp -d)"
+# On macOS the default temporary directory starts at /var, a symlink.
+# Give the certificate tests the physical path of this disposable directory.
+PREFS="$(cd "$PREFS" && pwd -P)"
 trap 'rm -rf "$PREFS"' EXIT
 TEST_HOME="$PREFS/home"
 mkdir -p "$PREFS/tmp" "$TEST_HOME/.config" "$TEST_HOME/.local/share" "$TEST_HOME/.java/.userPrefs"
