@@ -65,4 +65,10 @@ jobs:
       # The macOS and Windows runners have a desktop session, so Swing needs no stand-in.
       - name: Test (macOS, Windows)
         if: runner.os != 'Linux'
-        run: ./test.sh
+        run: |
+          # Windows may supply a DOS short path in TEMP. Use the runner's workspace temp directory.
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            TMPDIR="$(cygpath -u "$RUNNER_TEMP")"
+            export TMPDIR
+          fi
+          ./test.sh

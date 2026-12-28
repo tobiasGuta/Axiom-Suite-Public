@@ -620,24 +620,23 @@ public final class V1HardeningSecurityTest {
 
         // --- RV-07: Mandatory executable digest, symlink rejection, and FedoraSecretService invocation boundary ---
         Harness.test("RV-07 mandatory 64-char executable digest and strict FedoraSecretService invocation boundary", () -> {
-            Path realBin = Path.of("/usr/bin/true");
-            Path symBin = Path.of("/usr/bin/javac");
-            if (!Files.isRegularFile(realBin, java.nio.file.LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(realBin)) {
-                throw new AssertionError("Expected non-symlink /usr/bin/true for offline provenance test");
-            }
             FedoraSecretService.setStrictProvenanceRequired(true);
             try {
+                // Hash a real executable from the test JDK. Only the mock invoker runs.
+                String launcher = java.io.File.separatorChar == '\\' ? "java.exe" : "java";
+                Path realBin = Path.of(System.getProperty("java.home"), "bin", launcher).toRealPath();
+                Path symBin = Path.of("/usr/bin/javac");
                 // Missing/blank/malformed digest refused
-                expectSecurity(() -> V1ExecutablePolicy.resolvePinnedExecutable(realBin, null, Set.of(Path.of("/usr/bin"))),
+                expectSecurity(() -> V1ExecutablePolicy.resolvePinnedExecutable(realBin, null, Set.of(realBin.getParent())),
                         "null digest rejected");
-                expectSecurity(() -> V1ExecutablePolicy.resolvePinnedExecutable(realBin, "", Set.of(Path.of("/usr/bin"))),
+                expectSecurity(() -> V1ExecutablePolicy.resolvePinnedExecutable(realBin, "", Set.of(realBin.getParent())),
                         "blank digest rejected");
-                expectSecurity(() -> V1ExecutablePolicy.resolvePinnedExecutable(realBin, "abcd", Set.of(Path.of("/usr/bin"))),
+                expectSecurity(() -> V1ExecutablePolicy.resolvePinnedExecutable(realBin, "abcd", Set.of(realBin.getParent())),
                         "short digest rejected");
-                expectSecurity(() -> V1ExecutablePolicy.resolvePinnedExecutable(realBin, "0".repeat(64), Set.of(Path.of("/usr/bin"))),
+                expectSecurity(() -> V1ExecutablePolicy.resolvePinnedExecutable(realBin, "0".repeat(64), Set.of(realBin.getParent())),
                         "wrong digest rejected");
                 if (Files.isSymbolicLink(symBin)) {
-                    expectSecurity(() -> V1ExecutablePolicy.resolvePinnedExecutable(symBin, "a".repeat(64), Set.of(Path.of("/usr/bin"))),
+                    expectSecurity(() -> V1ExecutablePolicy.resolvePinnedExecutable(symBin, "a".repeat(64), Set.of(symBin.getParent())),
                             "symlinked executable rejected");
                 }
 
@@ -650,7 +649,7 @@ public final class V1HardeningSecurityTest {
                 // Wrong-digest pinned service never invokes runner
                 AtomicInteger runnerCalls = new AtomicInteger();
                 FedoraSecretService badPinned = V1ExecutablePolicy.createPinnedSecretService(
-                        realBin, "0".repeat(64), Set.of(Path.of("/usr/bin")),
+                        realBin, "0".repeat(64), Set.of(realBin.getParent()),
                         (cmd, stdin, timeout) -> {
                             runnerCalls.incrementAndGet();
                             return new FedoraSecretService.InvokerResult(0, "should-not-run", "", false);
@@ -662,7 +661,7 @@ public final class V1HardeningSecurityTest {
                 // Exact-digest non-symlink pinned service invokes mock ExecInvoker (no real secret-tool run)
                 String realHash = V1ExecutablePolicy.sha256Hex(realBin);
                 FedoraSecretService goodPinned = V1ExecutablePolicy.createPinnedSecretService(
-                        realBin, realHash, Set.of(Path.of("/usr/bin")),
+                        realBin, realHash, Set.of(realBin.getParent()),
                         (cmd, stdin, timeout) -> {
                             runnerCalls.incrementAndGet();
                             return new FedoraSecretService.InvokerResult(0, "mock-secret-value\n", "", false);
