@@ -49,8 +49,10 @@ jobs:
 
       - name: Verify embedded notices
         run: |
+          mkdir -p dist/notice-check
+          (cd dist/notice-check && jar xf ../opensuite.jar META-INF)
           for notice in LICENSE CHANGES.md CREDITS.md CONTRIBUTORS.md THIRD-PARTY-NOTICES.md; do
-            unzip -p dist/opensuite.jar "META-INF/$notice" | cmp - "$notice" || exit 1
+            cmp "dist/notice-check/META-INF/$notice" "$notice" || exit 1
           done
 
       # A handful of suites build Swing components, which need a display even
