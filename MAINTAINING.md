@@ -7,8 +7,8 @@ See [release preparation](PUBLICATION.md) for the source archive, licensing, pri
 ## Prerequisites
 
 - **OpenJDK 25** (`java` and `javac` on `PATH`, or a portable JDK placed under `jdk/`).
-- **Python 3** (for Phase 4 offline Stage B1/B2 verification tests in `./test.sh`).
-- **Bash / standard POSIX utilities** (`sha256sum`, `mktemp`, `zip`/`unzip` as needed by scripts).
+- **Python 3** for the offline tests on Linux and macOS. The full Linux lab check also needs the Mesa EGL vendor manifest.
+- **Bash** and standard utilities, including `mktemp` and either `sha256sum` or `shasum`. Use Git Bash on Windows.
 
 ## Build and Run
 
@@ -46,18 +46,20 @@ Running `./build.sh` first allows `./install-desktop.sh` to invoke `opensuite.ui
 ./test.sh
 ```
 
-`./test.sh` compiles test harnesses out-of-tree and runs four verification phases:
+Run the desktop tests with a display. Use `xvfb-run -a ./test.sh` on a headless Linux host. The script builds the test harnesses outside the application JAR.
 
-1. **Phase 1 (`RunTests`):** Core, proxy, passive and declarative JSON rule packs, JS endpoint mining, passive detection precision, context classification, dashboard inventory, evidence rendering, review workspace and Repeater recovery, and Wave 1, 2, 4, 5, and 6 regression suites, target scope, UI stability, and layout performance unit/integration suites (244 suites / 1,359 cases).
-2. **Phase 2 (Canonical UI &amp; HexView):** Canonical appearance, settings dialog, and hex editor suites (8 suites / 36 cases).
-3. **Phase 3 (V1 Hardened + Seal Checks):** Closed-world V1 custody, consent gate, admission, and sealing invariants (12 runs / 68 cases).
-4. **Phase 4 (Stage B1/B2 Python Offline Qualification):** Offline transport, TLS, and boundary verification scripts (81 tests across Stage B1 and Stage B2).
+1. **Core** runs `RunTests` for the workbench, storage, HTTP handling and review workflows.
+2. **Canonical UI and HexView** checks layout, appearance and editor behavior.
+3. **V1** exercises the restricted runtime and runs the two permanent seal checks in separate JVMs.
+4. **Offline Python** checks the Stage B1 and B2 lab harnesses on Linux and macOS.
+
+Check the [platform matrix](docs/docs/verify.md#what-runs-on-each-platform) before comparing totals. Windows uses NTFS access controls and offline grants for tests that need a session. Linux runs every lab check. The production approval file still requires Unix ownership and mode checks.
 
 A passing run still prints intentional `ERROR` lines to standard error from negative test cases (corrupt settings, disallowed `.osuite` serialized classes, thread interruption checks). A failure is indicated by a `FAIL` line and a non-zero exit code.
 
 ## V1 Closed-World Compile Gate
 
-`src/opensuite/v1/` enforces a strict closed-world compile boundary prohibiting legacy/unwanted workbench coupling (`PROHIBITED_ABSENT=43`, `PRESENT=0`). Always compile into a temporary output directory and remove it afterward:
+On Linux, `./v1/v1-compile.sh` checks `src/opensuite/v1/` for a strict closed-world compile boundary prohibiting legacy/unwanted workbench coupling (`PROHIBITED_ABSENT=43`, `PRESENT=0`). Always compile into a temporary output directory and remove it afterward:
 
 ```sh
 V1_OUT="$(mktemp -d /tmp/v1-compile-XXXXXX)"
@@ -72,7 +74,7 @@ Expected output ends with:
 Check pinned library digests whenever inspecting or updating dependencies:
 
 ```sh
-sha256sum -c v1/lib-pins.sha256
+bash tools/verify-libraries.sh
 ```
 
 ## JDK 25 JFR Profiling Workflow
@@ -136,3 +138,22 @@ The renderer uses local files with the browser offline. Fonts and browser versio
 ## Optional / Legacy Upstream Helper Scripts
 
 The repository root retains legacy helper scripts inherited from upstream (`fetch-jdk.sh`, `fetch-browser.sh`, `package-appimage.sh`, `package-macos.sh`, `package-windows.sh`, `release.sh`, `publish.sh`) alongside optional integration hooks in `tools/versions`. **None of these are needed to build, run, or verify Axiom Suite V1** - the supported V1 build and execution path is `./build.sh`, `./run.sh`, `./install-desktop.sh`, `./test.sh`, and `./v1/v1-compile.sh`.
+
+### Verify a native desktop package
+
+Build on the target architecture in a clean checkout. Use a disposable VM or CI runner. The smoke tests write to the current user's preferences, enable a keyless loopback REST service, and stop test processes. They need a desktop session, outbound HTTPS to `example.com` and free loopback ports 1337, 8080 and 8765.
+
+Run `./fetch-jdk.sh` and `./fetch-browser.sh` first. Skip the browser download on ARM64 Linux, where the browser and driver come from the system. The smoke test there covers the AppImage and proxy only.
+
+Set `OPENSUITE_BUILD` to the tag for the build, for example `export OPENSUITE_BUILD=v1.0.0-beta.2`. The desktop reports the full tag from the JAR manifest. Native launchers use its numeric portion. Without a tag the scripts use a UTC timestamp. Run the package command in Bash, including Git Bash on Windows.
+
+| Platform | Build | Verify the resulting file |
+|---|---|---|
+| Linux | `./package-appimage.sh` | `xvfb-run -a tools/smoke-test-linux.sh` |
+| Apple Silicon | `./package-macos.sh` | `tools/smoke-test-macos.sh dist/opensuite-macos-arm64.dmg` |
+| Intel Mac | `./package-macos.sh` | `tools/smoke-test-macos.sh dist/opensuite-macos-x64.dmg` |
+| Windows x64 | `./package-windows.sh` | In PowerShell, run `./tools/smoke-test-windows.ps1 dist/opensuite-windows-x64.zip` |
+
+The Mac check mounts the disk image read-only, copies the app, detaches the volume, then verifies the signature and CPU architecture. Windows extracts the ZIP first. Linux uses AppImage extraction mode. Each test starts the app and checks HTTP, HTTPS, history and the response when automatic scans are unavailable.
+
+The Windows ZIP is unsigned. The Mac app uses ad hoc signing. Test downloaded files on clean machines separately for SmartScreen and Gatekeeper. These checks do not cover notarization, full browser automation or a FUSE mount. Packaging alone does not publish a release. The legacy `publish.sh` flow expects timestamp tags.

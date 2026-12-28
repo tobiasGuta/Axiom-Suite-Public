@@ -8,14 +8,23 @@ nav_order: 13
 
 # Install and troubleshoot
 
-The commands below use Bash from the repository root. You need a graphical desktop and a full **JDK 25** with `java` and `javac`. The desktop build verifies the contents of the lib directory against the pinned checksums. Keep additional archives outside that directory. Install sha256sum or shasum for this check. The scripts prefer an existing portable JDK in `jdk/`. Otherwise they use the programs on your path. Python 3 is used by the test and documentation tools.
+## Run the standalone JAR
+
+Install JDK 25 and download `axiom-suite-v1.0.0-beta.2.jar` and `SHA256SUMS` from the [beta.2 release](https://github.com/tobiasGuta/Axiom-Suite-Public/releases/tag/v1.0.0-beta.2). Check the JAR against its SHA-256 entry. From the download folder, run the same command on Windows, macOS or Linux.
+
+```sh
+java -jar axiom-suite-v1.0.0-beta.2.jar --inert
+```
+
+This keeps automatic proxy listeners off at startup. Omit `--inert` to use your saved listener settings.
 
 ## Build from source
 
-If you already have a checkout, use it. Otherwise run `git clone https://github.com/tobiasGuta/Axiom-Suite-Public.git` and change into `Axiom-Suite-Public`. Check which branch you have before comparing the window with this guide.
+The source build commands use Bash from the repository root. You need a graphical desktop and a full **JDK 25** with `java` and `javac`. The desktop build verifies the contents of the lib directory against the pinned checksums. Keep additional archives outside that directory. Install sha256sum or shasum for this check. The scripts prefer an existing portable JDK in `jdk/`. Otherwise they use the programs on your path. Python 3 is used by the test and documentation tools.
+
+For the release sources, unpack `axiom-source.tar.gz` and enter the `axiom` folder. For a Git checkout, run `git clone https://github.com/tobiasGuta/Axiom-Suite-Public.git` and enter `Axiom-Suite-Public`. Use `git checkout v1.0.0-beta.2` for this release.
 
 ```sh
-git status -sb
 java -version
 javac -version
 sha256sum -c v1/lib-pins.sha256

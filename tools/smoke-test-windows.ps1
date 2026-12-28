@@ -4,14 +4,19 @@
 #
 # It turns on the REST API (loopback, no key) in this user's settings, so it is
 # meant for a throwaway machine such as a CI runner. Usage:
-#   powershell -ExecutionPolicy Bypass -File tools\smoke-test-windows.ps1 [path\to\AxiomSuite]
+#   powershell -ExecutionPolicy Bypass -File tools\smoke-test-windows.ps1 [path\to\package.zip | path\to\AxiomSuite]
 param([string]$App = (Join-Path (Split-Path -Parent $PSScriptRoot) 'build\windows\AxiomSuite'))
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $App = (Resolve-Path $App).Path
-$Java = Join-Path $App 'runtime\bin\java.exe'
 $Work = Join-Path ([IO.Path]::GetTempPath()) ("opensuite-smoke-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force $Work | Out-Null
+if ($App.EndsWith('.zip', [StringComparison]::OrdinalIgnoreCase)) {
+    $installed = Join-Path $Work 'Installed Apps'
+    Expand-Archive -LiteralPath $App -DestinationPath $installed
+    $App = Join-Path $installed 'AxiomSuite'
+}
+$Java = Join-Path $App 'runtime\bin\java.exe'
 $target = $null
 
 function Ok($what) { Write-Host "ok   $what" }
@@ -105,7 +110,18 @@ Ok 'HTTP through the proxy'
 # Windows' own curl looks up revocation for every certificate; the proxy's are local, with nowhere to ask.
 if ((Code @('--ssl-no-revoke', '--cacert', "$Work\ca.pem", '-x', 'http://127.0.0.1:8080', 'https://example.com/')) -ne '200') { Fail 'HTTPS through the proxy, trusting its CA' }
 Ok 'HTTPS through the proxy, trusting its CA'
-if (-not ((& curl.exe -fs "$Rest/history?limit=50") -match 'https://example.com/')) { Fail 'history holds the HTTPS request' }
+# Allow time for the REST history to show the exchange. Never resend the HTTPS request.
+$recorded = $false
+foreach ($attempt in 1..20) {
+    $history = & curl.exe -fs --max-time 2 "$Rest/history?limit=50"
+    if ($LASTEXITCODE -eq 0 -and $history -match 'https://example\.com/') {
+        $recorded = $true
+        Write-Host "HTTPS history visible on attempt $attempt"
+        break
+    }
+    Start-Sleep -Milliseconds 250
+}
+if (-not $recorded) { Fail 'history holds the HTTPS request' }
 Ok 'history holds the requests'
 
 Set-Content -Encoding ascii "$Work\scan.json" '{"urls":["http://127.0.0.1:8765/"]}'

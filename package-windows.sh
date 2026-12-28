@@ -28,12 +28,10 @@ if [ ! -f browser/chrome-win/chrome.exe ] || [ ! -f browser/chromedriver.exe ]; 
 fi
 
 echo ">> building the self-contained release jar"
+source tools/package-version.sh
 ./release.sh
-JAR="$(ls -t dist/opensuite_*.jar | head -1)"
+JAR="$RELEASE_JAR"
 JARNAME="$(basename "$JAR")"
-TS="${JARNAME#opensuite_}"; TS="${TS%.jar}"
-# A Windows program version is up to four numbers: 20261203-190612 -> 2026.1203.190612.
-VERSION="${TS:0:4}.$((10#${TS:4:4})).$((10#${TS:9:6}))"
 
 OUT="$DIR/build/windows"
 rm -rf "$OUT"
@@ -48,7 +46,7 @@ rm -rf "$OUT/runtime/lib/src.zip" "$OUT/runtime/include" "$OUT/runtime/demo" \
 echo ">> jpackage: AxiomSuite"
 # The same memory rule as the other launchers: half of the machine unless
 # Settings > Suite > Performance says otherwise (applied by a restart).
-jpackage --type app-image --name AxiomSuite --app-version "$VERSION" \
+jpackage --type app-image --name AxiomSuite --app-version "$PACKAGE_VERSION" \
     --input "$OUT/in" --main-jar "$JARNAME" --main-class opensuite.ui.Main \
     --icon icon/opensuite.ico --runtime-image "$OUT/runtime" \
     --java-options "-XX:MaxRAMPercentage=50" --java-options "-XX:+UseG1GC" \
@@ -74,6 +72,6 @@ rm -f dist/.opensuite-windows-x64.new.zip
 mv -f dist/.opensuite-windows-x64.new.zip dist/opensuite-windows-x64.zip
 
 echo
-echo "Built dist/opensuite-windows-x64.zip ($(du -h dist/opensuite-windows-x64.zip | cut -f1)), version $TS"
+echo "Built dist/opensuite-windows-x64.zip ($(du -h dist/opensuite-windows-x64.zip | cut -f1)), version $OPENSUITE_BUILD"
 echo "Unpack it anywhere and run AxiomSuite\\AxiomSuite.exe. Windows asks once before"
 echo "the first start: More info > Run anyway."

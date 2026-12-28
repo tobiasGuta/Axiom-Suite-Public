@@ -42,9 +42,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
-import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -345,8 +343,7 @@ public final class V1StageB2UiAndStateTest {
                 Path failCaDir = root.resolve("fail-ca");
                 Path failCaPem = root.resolve("fail-proxy-ca.pem");
                 AtomicReference<V1CertificateCustody> failCustodyRef = new AtomicReference<>();
-                BlockingQueue<V1RestrictedHttpTransport.WireChannel> emptyQueue = new LinkedBlockingQueue<>();
-                V1RestrictedHttpTransport.WireChannelFactory noopFactory = inertFactory(emptyQueue);
+                V1RestrictedHttpTransport.WireChannelFactory noopFactory = inertFactory();
 
                 boolean threw = false;
                 try {
@@ -500,34 +497,25 @@ public final class V1StageB2UiAndStateTest {
         Expect.isTrue(foundBinding, "Listener binding detail mismatch (" + bindingSub + "): " + detail.configRows());
     }
 
-    private static V1RestrictedHttpTransport.WireChannelFactory inertFactory(
-            BlockingQueue<V1RestrictedHttpTransport.WireChannel> queue) {
+    private static V1RestrictedHttpTransport.WireChannelFactory inertFactory() {
         return new V1RestrictedHttpTransport.WireChannelFactory() {
             @Override
             public V1RestrictedHttpTransport.WireListener bindLoopback(int port) {
-                AtomicBoolean closed = new AtomicBoolean(false);
+                // A failed startup can close before accept starts. The next bind must
+                // never consume the previous listener's close notification.
+                CountDownLatch closed = new CountDownLatch(1);
                 return new V1RestrictedHttpTransport.WireListener() {
                     @Override public V1RestrictedHttpTransport.WireChannel accept() throws IOException {
-                        if (closed.get()) throw new EOFException("closed");
                         try {
-                            queue.take();
-                            throw new EOFException("closed");
+                            closed.await();
                         } catch (InterruptedException ie) {
                             Thread.currentThread().interrupt();
                             throw new EOFException("interrupted");
                         }
+                        throw new EOFException("closed");
                     }
-                    @Override public boolean isClosed() { return closed.get(); }
-                    @Override public void close() {
-                        closed.set(true);
-                        queue.offer(new V1RestrictedHttpTransport.WireChannel() {
-                            @Override public java.io.InputStream input() { return java.io.InputStream.nullInputStream(); }
-                            @Override public java.io.OutputStream output() { return java.io.OutputStream.nullOutputStream(); }
-                            @Override public void setTimeoutMs(int t) {}
-                            @Override public boolean isClosed() { return true; }
-                            @Override public void close() {}
-                        });
-                    }
+                    @Override public boolean isClosed() { return closed.getCount() == 0; }
+                    @Override public void close() { closed.countDown(); }
                 };
             }
             @Override
@@ -580,6 +568,7 @@ public final class V1StageB2UiAndStateTest {
                 SwingUtilities.invokeAndWait(r);
             } catch (java.lang.reflect.InvocationTargetException failure) {
                 if (failure.getCause() instanceof AssertionError assertion) throw assertion;
+                if (failure.getCause() instanceof Exception cause) throw cause;
                 throw failure;
             }
         }

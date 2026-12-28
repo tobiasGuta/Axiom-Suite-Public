@@ -360,7 +360,7 @@ public final class ResourceHardeningTest {
             } catch (Exception e) { throw new RuntimeException(e); }
         });
 
-        Harness.test("RestApi enforces header limit (431), conflicting CL (400), and oversize body limit (413)", () -> {
+        Harness.test("RestApi reads exactly one bounded HTTP request and rejects invalid framing", () -> {
             SuiteContext ctx = new SuiteContext();
             Settings s = ctx.settings();
             RestApi api = ctx.restApi();
@@ -369,6 +369,24 @@ public final class ResourceHardeningTest {
             s.set(RestApi.RUNNING, "true");
             try {
                 int port = api.port();
+                // A normal HTTP client waits for a response without closing its write side.
+                for (String request : java.util.List.of("GET /v0.1/ HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                        "GET /v0.1/history HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n",
+                        "GET /v0.1/history HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}")) {
+                    try (Socket sock = new Socket("127.0.0.1", port)) {
+                        sock.setSoTimeout(5000);
+                        sock.getOutputStream().write(bytes(request));
+                        String resp = new String(sock.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+                        Expect.isTrue(resp.startsWith("HTTP/1.1 200"), "REST should reply before EOF: " + resp);
+                    }
+                }
+                try (Socket sock = new Socket("127.0.0.1", port)) {
+                    sock.setSoTimeout(5000);
+                    sock.getOutputStream().write(bytes("POST /v0.1/scan HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\n{}"));
+                    sock.shutdownOutput();
+                    String resp = new String(sock.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+                    Expect.isTrue(resp.startsWith("HTTP/1.1 400"), "REST should reject an incomplete body: " + resp);
+                }
                 // 1) Oversize REST header (> MAX_REST_HEADER_BYTES) -> 431
                 byte[] bigHdr = new byte[ResourceBudgets.MAX_REST_HEADER_BYTES + 128];
                 Arrays.fill(bigHdr, (byte) 'a');

@@ -5,6 +5,15 @@ modification of [Open Suite](https://github.com/open-web-security/open-suite)
 by open-web-security and its [contributors](CONTRIBUTORS.md). The combined
 work is distributed under the [GNU AGPL v3.0](LICENSE), without warranty.
 
+## v1.0.0-beta.2, 2026-12-28
+
+- The standalone JAR runs on Windows, macOS and Linux with JDK 25. This release includes the matching source archive and SHA-256 checksums.
+- The local REST API replies after reading the declared body length. Clients can keep their connection open while waiting for the response.
+- The browser installer unpacks the browser and driver separately. A failed or cancelled extraction removes its own staging directory.
+- The proxy and REST service finish sending plain HTTP error responses before closing rejected connections. Cleanup reads only a bounded amount of queued input.
+- V1 rejects reserved certificate export paths before accessing the filesystem. It returns worker resources before reporting that a cancelled operation has stopped.
+- Windows checkouts preserve shell scripts and dependency checksums. The [verification guide](docs/docs/verify.md) lists which lab checks run on each platform.
+
 ## v1.0.0-beta.1, 2026-12-28
 
 - Read the handbook inside the desktop and review local ACheck definitions.

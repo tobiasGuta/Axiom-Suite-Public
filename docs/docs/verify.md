@@ -1,7 +1,7 @@
 ---
 layout: default
 title: "Verification"
-description: "Check dependency digests, run all four test phases and verify the separate V1 build."
+description: "Check the desktop on Linux, macOS and Windows and verify the separate V1 build on Linux."
 nav_order: 14
 ---
 
@@ -16,10 +16,10 @@ Run these checks from the repository root. They answer three different questions
 ```sh
 git status -sb
 git log -1 --oneline
-sha256sum -c v1/lib-pins.sha256
+bash tools/verify-libraries.sh
 ```
 
-The four entries cover `bcpkix`, `bcprov` and `bcutil` 1.87 and Brotli `dec` 0.1.2. A match compares the files with the pins in the same checkout. It does not authenticate a downloaded application or identify uncommitted edits.
+The script uses `sha256sum` or `shasum` and exits silently on success. The four entries cover `bcpkix`, `bcprov` and `bcutil` 1.87 and Brotli `dec` 0.1.2. A match compares the files with the pins in the same checkout. It does not authenticate a downloaded application or identify uncommitted edits.
 
 ## Compile the restricted source set
 
@@ -37,16 +37,21 @@ The restricted gate expects Linux JDK 25 tools in /usr/lib/jvm/java-25-openjdk/b
 jar tf dist/opensuite.jar | grep 'analysis/declarative/defaults/.*json'
 ```
 
-Tests require a display. On Linux, a virtual display such as `xvfb-run -a ./test.sh` can isolate the appearance checks from desktop font scaling. The script recreates `build/` and `build-tests/`. Use the process exit code and phase summaries to judge the run. Several tests deliberately generate malformed data and log expected errors.
+Run the scripts in Bash with JDK 25 and a graphical session. Use Git Bash on Windows. On a Linux machine without a desktop, run `xvfb-run -a ./test.sh`. Both build and test recreate `build/`, so let one finish before starting the other.
 
-| Phase | Reference run | What it checks |
-|---|---|---|
-| Core | 244 suites, 1,359 cases | HTTP, rules, scope, storage, project recovery, evidence, review, Repeater and UI performance |
-| Canonical UI and HexView | 8 suites, 36 cases | Layout, interactions and byte views |
-| Hardened V1 and seal | 12 runs, 68 cases | Restricted runtime, consent, transport and isolated seal checks |
-| Offline Python | 9 + 72 cases | Stage B1 and B2 qualification |
+### What runs on each platform
 
-The reference run totals **1,544 checks**. Counts change as tests are added. A green run does not measure false positives on your application. Check that the JAR includes `exposures.json`, `hunt-params.json`, `secrets.json` and `stack-traces.json`.
+Every desktop runs the core tests, the Swing and HexView suites, and the portable V1 tests. These cover project recovery, request handling, the browser installer, layout, consent, cancellation and cleanup. The remaining checks depend on the host.
+
+| Host | Extra checks and prerequisites |
+|---|---|
+| Linux | Runs the full V1 suite, including POSIX approval files and the mocked Fedora Secret Service helper. Both offline Python suites run. Install Python 3 and Mesa EGL. The display check expects `/usr/share/glvnd/egl_vendor.d/50_mesa.json`. |
+| macOS | Runs the POSIX approval tests, checks that the Linux credential helper refuses access and runs both offline Python suites. The display test checks the configured Mesa path without requiring that Linux file on disk. |
+| Windows | Tests access control lists on NTFS. The log identifies checks that need POSIX permissions. The other V1 tests use offline fixtures and verify that the Linux credential helper refuses access. The Unix Python suites are skipped. |
+
+Use Linux for the full lab check and the separate restricted build. An offline fixture cannot authorize a live session. Desktop CI builds a JAR and exercises the tests. It does not install a native application or verify signing.
+
+Read the phase summaries and the exit code. Tests that deliberately submit invalid input can log errors during a passing run. The case count varies by platform. Check that the JAR includes `exposures.json`, `hunt-params.json`, `secrets.json` and `stack-traces.json`.
 
 ## Check a packaged build for noise
 

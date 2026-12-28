@@ -89,32 +89,34 @@ public final class V1DirectReviewCorrectionsTest {
             expectSecurity(() -> V1OperationalGrant.admitConfinedStageB1(V1OperationalGrant.STAGE_B1_ORIGIN),
                     "admitConfinedStageB1 fails closed without /gate/approval");
 
-            Path temp = createTempDir("rv08-grant");
-            try {
-                String digest = "a".repeat(64);
-                Path approval = temp.resolve("approval");
-                Files.writeString(approval,
-                        V1OperationalGrant.STAGE_B1_MISSION_ID + "\n"
-                        + V1OperationalGrant.STAGE_B1_ORIGIN + "\n"
-                        + digest + "\nsession-1\n");
-                Files.setPosixFilePermissions(approval, Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
-                expectSecurity(() -> V1OperationalGrant.validateApprovalFileOfflineOnly(
-                        approval, V1OperationalGrant.STAGE_B1_MISSION_ID,
-                        V1OperationalGrant.STAGE_B1_ORIGIN, digest),
-                        "0600 approval file rejected (must be 0400)");
-                Files.setPosixFilePermissions(approval, Set.of(PosixFilePermission.OWNER_READ));
-                expectSecurity(() -> V1OperationalGrant.validateApprovalFileOfflineOnly(
-                        approval, V1OperationalGrant.STAGE_B1_MISSION_ID,
-                        "http://127.0.0.1:49999", digest),
-                        "wrong origin rejected");
-                V1OperationalGrant validated = V1OperationalGrant.validateApprovalFileOfflineOnly(
-                        approval, V1OperationalGrant.STAGE_B1_MISSION_ID,
-                        V1OperationalGrant.STAGE_B1_ORIGIN, digest);
-                Expect.isFalse(validated.liveSocketsPermitted(), "offline validator never grants live sockets");
-            } catch (IOException e) {
-                throw new RuntimeException(e);
-            } finally {
-                deleteTree(temp);
+            if (V1LabFixtures.posix("RV-08 approval file")) {
+                Path temp = createTempDir("rv08-grant");
+                try {
+                    String digest = "a".repeat(64);
+                    Path approval = temp.resolve("approval");
+                    Files.writeString(approval,
+                            V1OperationalGrant.STAGE_B1_MISSION_ID + "\n"
+                            + V1OperationalGrant.STAGE_B1_ORIGIN + "\n"
+                            + digest + "\nsession-1\n");
+                    Files.setPosixFilePermissions(approval, Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
+                    expectSecurity(() -> V1OperationalGrant.validateApprovalFileOfflineOnly(
+                            approval, V1OperationalGrant.STAGE_B1_MISSION_ID,
+                            V1OperationalGrant.STAGE_B1_ORIGIN, digest),
+                            "0600 approval file rejected (must be 0400)");
+                    Files.setPosixFilePermissions(approval, Set.of(PosixFilePermission.OWNER_READ));
+                    expectSecurity(() -> V1OperationalGrant.validateApprovalFileOfflineOnly(
+                            approval, V1OperationalGrant.STAGE_B1_MISSION_ID,
+                            "http://127.0.0.1:49999", digest),
+                            "wrong origin rejected");
+                    V1OperationalGrant validated = V1OperationalGrant.validateApprovalFileOfflineOnly(
+                            approval, V1OperationalGrant.STAGE_B1_MISSION_ID,
+                            V1OperationalGrant.STAGE_B1_ORIGIN, digest);
+                    Expect.isFalse(validated.liveSocketsPermitted(), "offline validator never grants live sockets");
+                } catch (IOException e) {
+                    throw new RuntimeException(e);
+                } finally {
+                    deleteTree(temp);
+                }
             }
 
             // Exercise concrete V1RestrictedHttpTransport over in-memory WireChannelFactory (zero OS sockets)

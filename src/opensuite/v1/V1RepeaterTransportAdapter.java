@@ -83,9 +83,10 @@ public final class V1RepeaterTransportAdapter {
 
         void releasePhysicalLeases() {
             if (physicallyReleased.compareAndSet(false, true)) {
-                physicalInFlight.remove(token.operationId(), this);
+                // A caller observing an empty map must also observe both returned leases.
                 bufferLease.close();
                 outboundLease.close();
+                physicalInFlight.remove(token.operationId(), this);
                 physicalDone.countDown();
             }
         }

@@ -5,6 +5,14 @@ import opensuite.core.SuiteContext;
 import opensuite.testkit.Expect;
 import opensuite.testkit.Harness;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.AclEntry;
+import java.nio.file.attribute.AclEntryPermission;
+import java.nio.file.attribute.AclEntryType;
+import java.nio.file.attribute.AclFileAttributeView;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -624,6 +632,26 @@ public final class ProjectTrustTest {
         }
     }
 
+    /** Prevent the migration from creating its staging file while leaving the old project readable. */
+    private static AutoCloseable blockStagingWrites(Path dir) throws java.io.IOException {
+        var posix = Files.getFileAttributeView(dir, PosixFileAttributeView.class);
+        if (posix != null) {
+            var original = posix.readAttributes().permissions();
+            posix.setPermissions(PosixFilePermissions.fromString("r-x------"));
+            return () -> posix.setPermissions(original);
+        }
+        var acl = Files.getFileAttributeView(dir, AclFileAttributeView.class);
+        if (acl == null) throw new java.io.IOException("No directory permission view available");
+        var original = acl.getAcl();
+        var restricted = new java.util.ArrayList<>(original);
+        var user = dir.getFileSystem().getUserPrincipalLookupService()
+                .lookupPrincipalByName(System.getProperty("user.name"));
+        restricted.add(0, AclEntry.newBuilder().setType(AclEntryType.DENY)
+                .setPrincipal(user).setPermissions(AclEntryPermission.ADD_FILE).build());
+        acl.setAcl(restricted);
+        return () -> acl.setAcl(original);
+    }
+
     private static void verifyStorageFailureRollback() throws Exception {
         java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("opensuite-failrb");
         java.nio.file.Path roDir = java.nio.file.Files.createTempDirectory("opensuite-rodir");
@@ -631,7 +659,6 @@ public final class ProjectTrustTest {
         java.io.File v6File = roDir.resolve("readonly-v6.osuite").toFile();
         java.io.File badImport = dir.resolve("not-a-project.osuite").toFile();
         SuiteContext ctx = new SuiteContext();
-        String origTmp = System.getProperty("java.io.tmpdir");
         try {
             populateFixtureA(fileA);
             writeSyntheticV6(v6File, "ro.example", "/ro");
@@ -651,33 +678,28 @@ public final class ProjectTrustTest {
             Expect.equal(ctx.settings().get("project.bodyCapKb", ""), "77", "A settings preserved");
             Expect.equal(liveTool[0], "tool-secret-A", "A tool state preserved");
 
-            // 2. Read-only tmpdir during DATA_ONLY import fails before touching A.
-            java.nio.file.Files.setPosixFilePermissions(roDir,
-                    java.nio.file.attribute.PosixFilePermissions.fromString("r-xr-xr-x"));
-            System.setProperty("java.io.tmpdir", roDir.toString());
-            boolean failedRoTmp = false;
-            try { StateIO.restore(ctx, v6File, StateIO.OpenMode.DATA_ONLY); }
-            catch (java.io.IOException expected) { failedRoTmp = true; }
-            finally { System.setProperty("java.io.tmpdir", origTmp); }
-            Expect.isTrue(failedRoTmp, "unwritable temp directory aborts DATA_ONLY import");
-            Expect.equal(ctx.projectFile(), fileA, "projectFile preserved when temp storage fails");
-            Expect.equal(ctx.store().all().get(0).pathAndQuery(), "/a", "A history preserved when temp storage fails");
-            Expect.equal(ctx.sessions().jar().size(), 1, "A cookies preserved when temp storage fails");
+            // Data-only imports make a temporary copy. Trusted migrations stage beside the original.
+            try (var ignored = blockStagingWrites(roDir)) {
+                String originalTmp = System.setProperty("java.io.tmpdir", roDir.toString());
+                boolean failedStaging = false;
+                try { StateIO.restore(ctx, v6File, StateIO.OpenMode.DATA_ONLY); }
+                catch (java.io.IOException expected) { failedStaging = true; }
+                finally { System.setProperty("java.io.tmpdir", originalTmp); }
+                Expect.isTrue(failedStaging, "unwritable temp directory aborts DATA_ONLY import");
+                Expect.equal(ctx.projectFile(), fileA, "projectFile preserved when temp storage fails");
+                Expect.equal(ctx.store().all().get(0).pathAndQuery(), "/a", "A history preserved when temp storage fails");
+                Expect.equal(ctx.sessions().jar().size(), 1, "A cookies preserved when temp storage fails");
 
-            // 3. TRUSTED v6 in a read-only directory falls back to in-memory cleanly and still clears A's store/state.
-            byte[] v6Before = java.nio.file.Files.readAllBytes(v6File.toPath());
-            int loaded = StateIO.restore(ctx, v6File, StateIO.OpenMode.TRUSTED);
-            Expect.equal(loaded, 1, "trusted v6 in read-only dir opens in memory");
-            Expect.isNull(ctx.store().diskStore(), "A's disk store detached when v6 migration fails");
-            Expect.equal(ctx.sessions().jar().size(), 0, "A cookies cleared on fallback v6 open");
-            Expect.isTrue(java.util.Arrays.equals(v6Before, java.nio.file.Files.readAllBytes(v6File.toPath())),
-                    "read-only v6 bytes unchanged");
+                // 3. TRUSTED v6 in a read-only directory falls back to in-memory cleanly and still clears A's store/state.
+                byte[] v6Before = java.nio.file.Files.readAllBytes(v6File.toPath());
+                int loaded = StateIO.restore(ctx, v6File, StateIO.OpenMode.TRUSTED);
+                Expect.equal(loaded, 1, "trusted v6 in read-only dir opens in memory");
+                Expect.isNull(ctx.store().diskStore(), "A's disk store detached when v6 migration fails");
+                Expect.equal(ctx.sessions().jar().size(), 0, "A cookies cleared on fallback v6 open");
+                Expect.isTrue(java.util.Arrays.equals(v6Before, java.nio.file.Files.readAllBytes(v6File.toPath())),
+                        "read-only v6 bytes unchanged");
+            }
         } finally {
-            System.setProperty("java.io.tmpdir", origTmp);
-            try {
-                java.nio.file.Files.setPosixFilePermissions(roDir,
-                        java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"));
-            } catch (Exception ignored) {}
             ctx.wsStore().useStore(null);
             ctx.store().useStore(null);
             StateIO.closeProject(ctx);

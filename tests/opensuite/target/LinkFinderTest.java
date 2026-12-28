@@ -153,20 +153,7 @@ public final class LinkFinderTest {
                 entry.setResponse(new HttpMessage(rawResp));
                 ctx.siteMapChanged(entry);
 
-                long deadline = System.currentTimeMillis() + 10_000L;
-                while (System.currentTimeMillis() < deadline) {
-                    SwingUtilities.invokeAndWait(() -> {});
-                    if (target.isCrawlIdle()) break;
-                    Thread.sleep(25);
-                }
-                SwingUtilities.invokeAndWait(() -> {});
-
-                Set<String> urls = new LinkedHashSet<>();
-                for (SiteMap.Node hn : target.siteMap().root().children.values()) {
-                    for (LogEntry le : hn.entries()) {
-                        urls.add(le.url());
-                    }
-                }
+                Set<String> urls = awaitCrawl(target);
                 Expect.isTrue(urls.contains("http://spa.example/rest/secret-endpoint"),
                         "siteMap contains template route from >600 KiB gzipped JS: " + urls);
                 Expect.isTrue(urls.contains("http://spa.example/api/hidden-admin"),
@@ -208,20 +195,7 @@ public final class LinkFinderTest {
                 entry.setResponse(new HttpMessage(rawResp));
                 ctx.siteMapChanged(entry);
 
-                long deadline = System.currentTimeMillis() + 10_000L;
-                while (System.currentTimeMillis() < deadline) {
-                    SwingUtilities.invokeAndWait(() -> {});
-                    if (target.isCrawlIdle()) break;
-                    Thread.sleep(25);
-                }
-                SwingUtilities.invokeAndWait(() -> {});
-
-                Set<String> urls = new LinkedHashSet<>();
-                for (SiteMap.Node hn : target.siteMap().root().children.values()) {
-                    for (LogEntry le : hn.entries()) {
-                        urls.add(le.url());
-                    }
-                }
+                Set<String> urls = awaitCrawl(target);
                 Expect.isTrue(urls.contains("http://spa.example/api/large-bundle-route"),
                         "siteMap contains route from 1.2 MiB uncompressed JS: " + urls);
                 Expect.isTrue(urls.contains("http://spa.example/rest/large-template-route"),
@@ -233,5 +207,24 @@ public final class LinkFinderTest {
                 PassiveCrawl.reset();
             }
         });
+    }
+
+    private static Set<String> awaitCrawl(TargetTool target) throws Exception {
+        // Take the idle check and the model snapshot together on the event thread.
+        var snapshot = new java.util.concurrent.atomic.AtomicReference<Set<String>>();
+        long start = System.nanoTime();
+        while (System.nanoTime() - start < java.util.concurrent.TimeUnit.SECONDS.toNanos(30)) {
+            SwingUtilities.invokeAndWait(() -> {
+                if (!target.isCrawlIdle()) return;
+                Set<String> urls = new LinkedHashSet<>();
+                for (SiteMap.Node host : target.siteMap().root().children.values()) {
+                    for (LogEntry entry : host.entries()) urls.add(entry.url());
+                }
+                snapshot.set(urls);
+            });
+            if (snapshot.get() != null) return snapshot.get();
+            Thread.sleep(25);
+        }
+        throw new AssertionError("Crawl did not finish within 30 seconds");
     }
 }

@@ -293,6 +293,9 @@ public final class V1HandoffHarnessTest {
     }
 
     private static V1OperationalGrant createOfflineGrant() throws IOException {
+        if (opensuite.core.Os.WINDOWS) {
+            return V1OperationalGrant.forOfflineIoTestOnly(V1OperationalGrant.STAGE_B1_ORIGIN);
+        }
         Path temp = Files.createTempDirectory("ax-handoff-grant-");
         try {
             String digest = "a".repeat(64);

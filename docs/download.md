@@ -14,6 +14,10 @@ description: Source build, runtime prerequisites, desktop installation, and veri
 <section class="pad soft">
   <div class="wrap">
     <div class="prose">
+      <h2>Run beta.2 with JDK 25</h2>
+      <p>Download <code>axiom-suite-v1.0.0-beta.2.jar</code> and <code>SHA256SUMS</code> from the <a href="{{ site.repository_url }}/releases/tag/v1.0.0-beta.2">beta.2 release</a>. Verify the checksum, then run this command from the download folder on Windows, macOS or Linux.</p>
+      <pre><code>java -jar axiom-suite-v1.0.0-beta.2.jar --inert</code></pre>
+      <p>For the matching release source and Java library sources, download <code>axiom-source.tar.gz</code> from the same page.</p>
       <h2>Source repository</h2>
       <p>Get the Axiom Suite source from <a href="{{ site.repository_url }}">{{ site.repository_url }}</a>.</p>
 

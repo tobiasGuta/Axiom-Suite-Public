@@ -32,12 +32,10 @@ if [ ! -x "$CHROMIUM/Contents/MacOS/Chromium" ] || [ ! -x browser/chromedriver ]
 fi
 
 echo ">> building the self-contained release jar"
+source tools/package-version.sh
 ./release.sh
-JAR="$(ls -t dist/opensuite_*.jar | head -1)"
+JAR="$RELEASE_JAR"
 JARNAME="$(basename "$JAR")"
-TS="${JARNAME#opensuite_}"; TS="${TS%.jar}"
-# A bundle version is up to three numbers: 20261203-190612 -> 2026.1203.190612.
-VERSION="${TS:0:4}.$((10#${TS:4:4})).$((10#${TS:9:6}))"
 
 # Assembled and signed in a fresh folder: macOS refuses changes to an app
 # bundle at a path it has launched from, so signing in place fails once a
@@ -64,7 +62,7 @@ done
 iconutil -c icns "$ICONSET" -o "$OUT/AxiomSuite.icns"
 
 echo ">> jpackage: AxiomSuite.app"
-jpackage --type app-image --name AxiomSuite --app-version "$VERSION" \
+jpackage --type app-image --name AxiomSuite --app-version "$PACKAGE_VERSION" \
     --input "$OUT/in" --main-jar "$JARNAME" --main-class opensuite.ui.Main \
     --icon "$OUT/AxiomSuite.icns" --runtime-image "$OUT/runtime" \
     --java-options "-XX:MaxRAMPercentage=50 -XX:+UseCompactObjectHeaders -XX:+UseG1GC -Xms64m -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=30 -XX:G1PeriodicGCInterval=15000" \
@@ -105,6 +103,6 @@ hdiutil create -quiet -volname "Axiom Suite" -srcfolder "$STAGE" -fs HFS+ -forma
 mv -f "dist/.$DMG.new.dmg" "dist/$DMG"
 
 echo
-echo "Built dist/$DMG ($(du -h "dist/$DMG" | cut -f1)), version $TS"
+echo "Built dist/$DMG ($(du -h "dist/$DMG" | cut -f1)), version $OPENSUITE_BUILD"
 echo "Open it, drag Axiom Suite to Applications, and start it. The first start is"
 echo "refused once: allow it under System Settings > Privacy & Security > Open Anyway."

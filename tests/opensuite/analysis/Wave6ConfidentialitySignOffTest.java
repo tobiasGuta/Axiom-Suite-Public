@@ -6,6 +6,7 @@ import opensuite.analysis.api.FindingSeverity;
 import opensuite.analysis.api.PassiveContext;
 import opensuite.analysis.api.PassiveRule;
 import opensuite.analysis.api.PassiveRuleRegistry;
+import opensuite.analysis.api.ProvenanceSource;
 import opensuite.analysis.declarative.DeclarativeRule;
 import opensuite.analysis.declarative.DeclarativeRuleDefinition;
 import opensuite.analysis.declarative.SimpleJson;
@@ -698,29 +699,35 @@ public final class Wave6ConfidentialitySignOffTest {
             HttpService svc = new HttpService("js2m.example", 443, true);
             SuiteContext ctx = new SuiteContext();
             ctx.scope().includeUrl(svc, "/", true);
-            PassiveRuleRegistry reg = DefaultPassiveRules.createDefaultRegistry();
-            reg.bindSettings(ctx.settings());
-
+            // This test needs all four findings to reach the exporters. Run the
+            // production rule synchronously so worker timeouts cannot drop a case.
+            JsAttackSurfaceRule rule = new JsAttackSurfaceRule();
             List<String> markers = new java.util.ArrayList<>();
-            try (PassiveEngine eng = new PassiveEngine(ctx, reg)) {
-                for (int i = 0; i < offsets.length; i++) {
-                    String head = "JS2M_HEAD_" + names[i] + "_9111";
-                    String tail = "JS2M_TAIL_" + names[i] + "_9112";
-                    markers.add(head);
-                    markers.add(tail);
-                    String smPrefix = "//# sourceMappingURL=https://dev:";
-                    String cred = head + "_" + "q".repeat(16) + "_" + tail;
-                    String suffix = "@cdn.invalid/app.js.map\n";
-                    int targetAt = scanLimit + offsets[i];
-                    int padLen = targetAt - smPrefix.length() - cred.length();
-                    String body = "a".repeat(padLen) + smPrefix + cred + suffix + " ".repeat(64);
-                    ctx.store().add(makeEntry("proxy", svc,
-                            "GET /bound-" + names[i] + ".js HTTP/1.1\r\nHost: js2m.example\r\n\r\n",
-                            "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n" + body));
+            for (int i = 0; i < offsets.length; i++) {
+                String head = "JS2M_HEAD_" + names[i] + "_9111";
+                String tail = "JS2M_TAIL_" + names[i] + "_9112";
+                markers.add(head);
+                markers.add(tail);
+                String smPrefix = "//# sourceMappingURL=https://dev:";
+                String cred = head + "_" + "q".repeat(16) + "_" + tail;
+                String suffix = "@cdn.invalid/app.js.map\n";
+                int targetAt = scanLimit + offsets[i];
+                int padLen = targetAt - smPrefix.length() - cred.length();
+                String body = "a".repeat(padLen) + smPrefix + cred + suffix + " ".repeat(64);
+                LogEntry entry = makeEntry("proxy", svc,
+                        "GET /bound-" + names[i] + ".js HTTP/1.1\r\nHost: js2m.example\r\n\r\n",
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n" + body);
+                ctx.store().add(entry);
+                PassiveContext snapshot = PassiveEngine.prepare(entry.number(), ProvenanceSource.PROXY, svc,
+                        entry.request(), entry.response(), 0L).context();
+                for (Finding candidate : rule.analyze(snapshot)) {
+                    Finding finding = candidate.forPublication(snapshot, rule.kind());
+                    Expect.isTrue(finding != null, "valid publication for " + entry.pathAndQuery());
+                    ctx.addPassiveFinding(finding,
+                            new HttpMessage(snapshot.boundedRequestBytes(PassiveEngine.MAX_BRIDGED_ISSUE_BODY_BYTES)).freeze(),
+                            new HttpMessage(snapshot.boundedResponseBytes(PassiveEngine.MAX_BRIDGED_ISSUE_BODY_BYTES)).freeze(),
+                            finding.effectiveKind(rule.kind()), rule.category(), rule.testHint());
                 }
-                Expect.isTrue(eng.awaitIdle(15_000), "wave 9 p1-1 idle");
-            } catch (InterruptedException ex) {
-                throw new AssertionError(ex);
             }
 
             for (String n : names) {

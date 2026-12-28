@@ -82,7 +82,7 @@ jobs:
 
       - name: Test the app end to end
         if: steps.have.outputs.skip != 'true'
-        run: tools/smoke-test-macos.sh
+        run: tools/smoke-test-macos.sh dist/opensuite-macos-${{ matrix.arch }}.dmg
 
       # Kept even when the test above fails, so the image can be looked at.
       - uses: actions/upload-artifact@v4

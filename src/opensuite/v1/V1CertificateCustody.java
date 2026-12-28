@@ -677,11 +677,11 @@ public final class V1CertificateCustody {
     private static void validatePublicExportTarget(Path destination) throws IOException {
         Objects.requireNonNull(destination, "destination");
         Path norm = destination.toAbsolutePath().normalize();
-        PrivateFiles.requireNoSymlinkAncestors(norm);
-        if (Files.exists(norm, LinkOption.NOFOLLOW_LINKS) && !Files.isRegularFile(norm, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("Refusing non-regular public CA export target.");
-        }
-        String s = norm.toString().replace('\\', '/').toLowerCase(java.util.Locale.ROOT);
+        // Reject reserved destinations before probing the filesystem. /etc is a link on
+        // macOS and an absolute root-relative path can acquire a drive letter on Windows.
+        String s = norm.toString().replace('\\', '/')
+                .toLowerCase(java.util.Locale.ROOT);
+        if (s.length() >= 3 && s.charAt(1) == ':' && s.charAt(2) == '/') s = s.substring(2);
         if (s.startsWith("/etc/pki") || s.startsWith("/etc/ssl") || s.startsWith("/usr/share/pki")
                 || s.startsWith("/etc/ca-certificates") || s.startsWith("/usr/local/share/ca-certificates")
                 || s.startsWith("/usr/share/ca-certificates")
@@ -689,6 +689,10 @@ public final class V1CertificateCustody {
                 || s.endsWith("/cert9.db") || s.endsWith("/key4.db")
                 || s.endsWith("/cert8.db") || s.endsWith("/pkcs11.txt")) {
             throw new SecurityException("Automatic system trust-store or browser database writes are prohibited.");
+        }
+        PrivateFiles.requireNoSymlinkAncestors(norm);
+        if (Files.exists(norm, LinkOption.NOFOLLOW_LINKS) && !Files.isRegularFile(norm, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Refusing non-regular public CA export target.");
         }
     }
 

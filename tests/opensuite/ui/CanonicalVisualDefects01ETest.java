@@ -119,7 +119,7 @@ public final class CanonicalVisualDefects01ETest implements Runnable {
             @Override public boolean canViewIssues() { return true; }
         };
 
-        AtomicReference<JFrame> fRef = new AtomicReference<>();
+        AtomicReference<LayoutTestWindow> fRef = new AtomicReference<>();
         AtomicReference<TargetSiteMapView> tRef = new AtomicReference<>();
         AtomicReference<EditorPair> pRef = new AtomicReference<>();
         SwingUtilities.invokeAndWait(() -> {
@@ -127,12 +127,7 @@ public final class CanonicalVisualDefects01ETest implements Runnable {
                     new HttpEditor(eh, HttpEditor.REQUEST, false),
                     new HttpEditor(eh, HttpEditor.RESPONSE, false));
             TargetSiteMapView view = new TargetSiteMapView(th, pair);
-            JFrame f = new JFrame("Target narrow test");
-            f.setLayout(new BorderLayout());
-            f.add(view, BorderLayout.CENTER);
-            f.setBounds(0, 0, 1366, 768);
-            f.setVisible(true);
-            f.validate();
+            LayoutTestWindow f = new LayoutTestWindow(view, 1366, 768);
             view.tree().expandRow(0);
             if (view.itemsTable().getRowCount() > 0) view.itemsTable().setRowSelectionInterval(0, 0);
             pair.response().openInspector();
@@ -143,7 +138,7 @@ public final class CanonicalVisualDefects01ETest implements Runnable {
             tRef.set(view);
             pRef.set(pair);
         });
-        JFrame f = fRef.get();
+        LayoutTestWindow f = fRef.get();
         TargetSiteMapView view = tRef.get();
         EditorPair pair = pRef.get();
         try {
@@ -154,8 +149,7 @@ public final class CanonicalVisualDefects01ETest implements Runnable {
                         "userPreferredMode preserved at side-by-side 0");
 
                 // Resize to 1920x1080 -> must reversibly restore side-by-side mode=0
-                f.setBounds(0, 0, 1920, 1080);
-                f.validate();
+                f.sizeView(1920, 1080);
                 view.layoutSplitPanes();
                 Expect.equal(pair.mode(), 0,
                         "1920x1080 restores EditorPair to side-by-side mode=0");

@@ -344,7 +344,8 @@ class StageB1HarnessOfflineTest(unittest.TestCase):
             contain.CONTAINER_ENV["__EGL_VENDOR_LIBRARY_FILENAMES"],
             "/usr/share/glvnd/egl_vendor.d/50_mesa.json",
         )
-        self.assertTrue(P(contain.CONTAINER_ENV["__EGL_VENDOR_LIBRARY_FILENAMES"]).is_file())
+        if sys.platform.startswith("linux"):
+            self.assertTrue(P(contain.CONTAINER_ENV["__EGL_VENDOR_LIBRARY_FILENAMES"]).is_file())
 
         with tempfile.TemporaryDirectory(prefix="ax-sup-pre-") as td:
             root = P(td)

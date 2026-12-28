@@ -650,7 +650,7 @@ public class ProxyServer {
 
                 byte[] head;
                 try { head = readHead(in); }
-                catch (HeadTooLarge tooLong) { refuseHead(out); return; }
+                catch (HeadTooLarge tooLong) { refuseHead(out); HttpRejection.finish(client); return; }
                 if (head.length == 0) return;
                 HttpMessage first = new HttpMessage(head);
 
@@ -665,7 +665,7 @@ public class ProxyServer {
                 while (keep) {
                     byte[] next;
                     try { next = readHead(in); }
-                    catch (HeadTooLarge tooLong) { refuseHead(out); return; }
+                    catch (HeadTooLarge tooLong) { refuseHead(out); HttpRejection.finish(client); return; }
                     if (next.length == 0) return;
                     keep = handlePlain(new HttpMessage(next), in, out, false, null);
                 }
@@ -813,11 +813,13 @@ public class ProxyServer {
                 // A request body past the limit is refused rather than held in memory.
                 out.write(Bytes.bytes("HTTP/1.1 413 Content Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
                 out.flush();
+                if (!secure) HttpRejection.finish(client);
                 ctx.alert("proxy", "Refused a request body larger than " + (HttpClient.bodyLimit() >> 20) + " MB");
                 return false;
             } catch (MalformedFramingException bad) {
                 out.write(Bytes.bytes("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
                 out.flush();
+                if (!secure) HttpRejection.finish(client);
                 ctx.alert("proxy", "Refused malformed request framing: " + bad.getMessage());
                 return false;
             }

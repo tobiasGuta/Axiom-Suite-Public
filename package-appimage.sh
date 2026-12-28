@@ -31,8 +31,9 @@ export JAVA_HOME="$DIR/jdk"
 export PATH="$DIR/jdk/bin:$PATH"
 
 echo ">> building the self-contained release jar"
+source tools/package-version.sh
 ./release.sh
-JAR="$(ls -t dist/opensuite_*.jar | head -1)"
+JAR="$RELEASE_JAR"
 JARNAME="$(basename "$JAR")"
 
 # appimagetool is executed as part of this build, so it is fetched pinned to
@@ -66,7 +67,7 @@ rm -rf build/runtime/lib/src.zip build/runtime/include build/runtime/man \
        build/runtime/demo build/runtime/sample build/runtime/jmods
 
 echo ">> jpackage: self-contained app image using that runtime"
-jpackage --type app-image --name AxiomSuite \
+jpackage --type app-image --name AxiomSuite --app-version "$PACKAGE_VERSION" \
     --input build/otin --main-jar "$JARNAME" --main-class opensuite.ui.Main \
     --icon src/opensuite/ui/icons/opensuite_256.png \
     --runtime-image build/runtime --java-options "-XX:MaxRAMPercentage=50 -XX:+UseG1GC -Xms64m -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=30 -XX:G1PeriodicGCInterval=15000" \

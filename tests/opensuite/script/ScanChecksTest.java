@@ -53,7 +53,10 @@ public final class ScanChecksTest {
         /** @param watch how seldom the library's files are looked at for a change made outside the editor, in milliseconds */
         Rig(long watch) { this(null, watch); }
 
-        Rig(SuiteContext ctx, long watch) { this(ctx, watch, 200); }
+        // Only tests of the watchdog need an artificially short per-message timeout.
+        Rig(SuiteContext ctx, long watch) { this(ctx, watch, 5000); }
+
+        static Rig shortDeadline() { return new Rig(null, 0, 200); }
 
         /** @param timeout what a check is given on one message, in milliseconds */
         Rig(SuiteContext ctx, long watch, long timeout) {
@@ -222,7 +225,7 @@ public final class ScanChecksTest {
         });
 
         Harness.test("a throwing, a timing-out and a non-compiling check each fail on their own, the others carry on", () -> {
-            try (Rig r = new Rig()) {
+            try (Rig r = Rig.shortDeadline()) {
                 r.script("a-throws", "throw new IllegalStateException(\"boom\");", true);
                 r.script("b-bad", "return List.of(nope);", true);
                 r.script("c-slow", "Thread.sleep(5000); return List.of();", true);
@@ -274,7 +277,7 @@ public final class ScanChecksTest {
         });
 
         Harness.test("a check that ignores the time limit is switched off at once, and the others keep running", () -> {
-            try (Rig r = new Rig()) {
+            try (Rig r = Rig.shortDeadline()) {
                 r.script("a-deaf", DEAF, true);
                 r.script("b-good", GOOD, true);
                 r.checks.submit(entry("crawl", "/a"), "Scan 1");
@@ -288,7 +291,7 @@ public final class ScanChecksTest {
         });
 
         Harness.test("with three scripts that cannot be stopped the lane waits, counts what it dropped, then goes on", () -> {
-            try (Rig r = new Rig()) {
+            try (Rig r = Rig.shortDeadline()) {
                 r.script("a1", DEAF, true);
                 r.script("a2", DEAF, true);
                 r.script("a3", DEAF, true);
@@ -401,7 +404,7 @@ public final class ScanChecksTest {
         });
 
         Harness.test("closing returns at once, even while a check is being stopped", () -> {
-            Rig r = new Rig();
+            Rig r = Rig.shortDeadline();
             r.script("deaf", DEAF, true);
             r.checks.submit(entry("crawl", "/a"), "Scan 1");
             pause(100);
@@ -422,8 +425,7 @@ public final class ScanChecksTest {
         });
 
         Harness.test("when the history is replaced, queued work is dropped and a run under way adds nothing", () -> {
-            // The slow check must not time out: on a slow machine 150 ms of sleep can overrun a 200 ms limit.
-            try (Rig r = new Rig(null, 0, 5000)) {
+            try (Rig r = new Rig()) {
                 r.script("slow", "Thread.sleep(150); return List.of(Issue.of(\"late\", Issue.Severity.LOW));", true);
                 r.checks.submit(entry("crawl", "/a"), "Scan 1");
                 pause(40);
@@ -536,7 +538,7 @@ public final class ScanChecksTest {
         });
 
         Harness.test("run on history ends at a script that cannot be stopped, and leaves the lane alone", () -> {
-            try (Rig r = new Rig()) {
+            try (Rig r = Rig.shortDeadline()) {
                 r.script("deaf", DEAF, false);
                 r.script("zz-marker", MARKER, true);
                 for (int n = 0; n < 30; n++) r.store.add(entry("proxy", "/p" + n));

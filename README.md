@@ -30,7 +30,19 @@ See [what changed](CHANGES.md), [credits](CREDITS.md) and
 
 ## Public beta
 
-[Download v1.0.0-beta.1](https://github.com/tobiasGuta/Axiom-Suite-Public/releases/tag/v1.0.0-beta.1) for the desktop JAR, matching source and checksums. Use JDK 25. To start with listeners off, run `java -jar axiom-suite-v1.0.0-beta.1.jar --inert`. This beta includes no bundled browser, runtime or installer. Use only on systems you own or have permission to test. Keep project files private.
+Use the same standalone JAR on Windows, macOS and Linux. Install **JDK 25** and back up any existing project before opening it.
+
+1. Download `axiom-suite-v1.0.0-beta.2.jar` and `SHA256SUMS` from the [beta.2 release](https://github.com/tobiasGuta/Axiom-Suite-Public/releases/tag/v1.0.0-beta.2).
+2. Check the JAR's SHA-256 against the matching entry in `SHA256SUMS`.
+3. Open a terminal in the download folder and run the following command.
+
+```sh
+java -jar axiom-suite-v1.0.0-beta.2.jar --inert
+```
+
+The `--inert` flag keeps automatic proxy listeners off at startup. Omit it to use your configured listener policy.
+
+For a source build, download `axiom-source.tar.gz` from the same release. It includes matching sources for the four Java libraries. See [changes](CHANGES.md) and [verification](docs/docs/verify.md).
 
 ## Start here
 
@@ -74,22 +86,22 @@ Requires OpenJDK 25 on `PATH` (or a pinned portable JDK in `jdk/`).
 ./install-desktop.sh
 ```
 
-Run the full verification suite and V1 closed-world compile gate:
+Run the desktop tests in Bash with a graphical session. Use Git Bash on Windows. The [verification guide](docs/docs/verify.md) lists the platform-specific checks and prerequisites. Linux runs the complete lab suite and the separate V1 compile gate.
 
 ```sh
-# Run all 4 test phases (unit, UI/HexView, V1 hardened/seal, Python Stage B1/B2 offline)
+# Desktop and supported lab checks
 ./test.sh
 
-# Verify V1 closed-world compile boundary into a temporary directory
+# Linux only. Verify the V1 compile boundary in a temporary directory.
 V1_OUT="$(mktemp -d /tmp/v1-check-XXXXXX)"
 ./v1/v1-compile.sh "$V1_OUT"
 rm -rf "$V1_OUT"
 ```
 
-Verify dependency JAR digests against the pins:
+To check the dependency JARs without building, run the same verifier the build uses.
 
 ```sh
-sha256sum -c v1/lib-pins.sha256
+bash tools/verify-libraries.sh
 ```
 
 ## Repository Documentation

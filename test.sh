@@ -91,7 +91,22 @@ V1_CP="${LIB_CP}${S}build${S}build-tests/v1-harness${S}build-tests/classes"
 echo "=== Phase 1: Core RunTests ==="
 # Sizes follow the desktop font. The tests pin the smallest size, so that a
 # measured width means the same on every machine.
-java -Dopensuite.fontSize=11 "${COMMON_OPTS[@]}" -cp "$TEST_CP" RunTests
+run_core_tests() {
+    java -Dopensuite.fontSize=11 "${COMMON_OPTS[@]}" -cp "$TEST_CP" RunTests "$@"
+}
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+        # Start the deadline-sensitive analysis tests and the runtime Java
+        # compiler in fresh JVMs, isolated from the desktop suite's workers,
+        # retained heap and preferences. Keep all normal time and memory limits.
+        core_status=0
+        run_core_tests --analysis || core_status=$?
+        run_core_tests --desktop || core_status=$?
+        run_core_tests --extensions || core_status=$?
+        if ((core_status)); then exit "$core_status"; fi
+        ;;
+    *) run_core_tests ;;
+esac
 
 echo
 echo "=== Phase 2: Canonical UI & HexView suites (8 suites) ==="
@@ -114,6 +129,18 @@ echo
 echo "=== Phase 3: V1 Hardened suites (10 suites + 2 isolated seal checks) ==="
 # V1 suites run without -Dopensuite.fontSize so fresh-profile Slate Teal 13px/15px
 # defaults and irreversible static permanent-lock tests execute in clean JVMs.
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+        echo "Windows uses offline V1 fixtures and NTFS ACLs. Unix approval files require POSIX permissions." ;;
+    Darwin*)
+        echo "macOS runs POSIX lab tests. Fedora Secret Service must refuse access, and the Linux Mesa manifest check is omitted." ;;
+esac
+# RV-07 hashes this executable for a mock invocation. The bundled JDK can
+# reside in a directory V1 deliberately refuses to trust.
+TEST_SHELL="$BASH"
+if command -v cygpath >/dev/null 2>&1; then
+    TEST_SHELL="$(cygpath -am "${BASH%.exe}.exe")"
+fi
 V1_RUNS=(
     "opensuite.v1.V1HardeningSecurityTest"
     "opensuite.v1.V1TransportSecurityTest"
@@ -131,7 +158,7 @@ V1_RUNS=(
 for entry in "${V1_RUNS[@]}"; do
     echo "--- $entry ---"
     # shellcheck disable=SC2086
-    java "${COMMON_OPTS[@]}" -cp "$V1_CP" $entry
+    java "${COMMON_OPTS[@]}" "-Dopensuite.test.shell=$TEST_SHELL" -cp "$V1_CP" $entry
 done
 
 echo

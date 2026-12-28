@@ -14,6 +14,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import javax.swing.SwingUtilities;
@@ -194,9 +195,19 @@ public final class ScanCheckTabTest {
                 try { Thread.sleep(30); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             }
             Expect.isTrue(worst < 300, "the window waited at most " + worst + " ms");
+            // Cancellation may race Java compilation on a cold runner. Wait for actual
+            // progress so there is a result to remove, then measure the stop itself.
+            Expect.isTrue(await(() -> ctx.scanChecks().findingCount("slow") > 0, 10000), "first finding published");
+            Expect.isTrue(t.controls().running(), "run still active before stop");
             long stopped = System.nanoTime();
             onEdt(t.controls()::runOrStop);
-            Expect.isTrue(await(() -> !t.controls().running(), 3000), "stop ended the run");
+            // The EDT clears the running flag before updating the button and status.
+            // Observe a completed callback, never an intermediate UI state.
+            AtomicBoolean finished = new AtomicBoolean();
+            Expect.isTrue(await(() -> {
+                onEdt(() -> finished.set(!t.controls().running()));
+                return finished.get();
+            }, 3000), "stop ended the run");
             Expect.isTrue((System.nanoTime() - stopped) / 1_000_000 < 2500, "well before it would have ended by itself");
             Expect.equal(t.controls().runButton().getText(), "run on history", "the button is back");
             Expect.isTrue(t.controls().statusText().contains("on history") && t.controls().statusText().contains("checked"), "box: " + t.controls().statusText());

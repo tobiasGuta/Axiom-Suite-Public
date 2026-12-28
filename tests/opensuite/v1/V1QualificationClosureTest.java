@@ -58,28 +58,30 @@ public final class V1QualificationClosureTest {
     public void run() {
         Harness.suite("AX-V1-TRANSPORT-01A.2-CLOSURE RV-14..RV-18 terminal ownership & buffer lifetime");
 
-        Harness.test("RV-14 rejects malformed or whitespace-bearing session IDs in approval contract", unchecked(() -> {
-            Path temp = Files.createTempDirectory("ax-closure-rv14-");
-            try {
-                String digest = "d".repeat(64);
-                Path badApproval = temp.resolve("approval");
-                Files.writeString(badApproval,
-                        V1OperationalGrant.STAGE_B1_MISSION_ID + "\n"
-                        + V1OperationalGrant.STAGE_B1_ORIGIN + "\n"
-                        + digest + "\nbad session with space\n");
-                Files.setPosixFilePermissions(badApproval, Set.of(PosixFilePermission.OWNER_READ));
+        if (V1LabFixtures.posix("RV-14 approval session ID")) {
+            Harness.test("RV-14 rejects malformed or whitespace-bearing session IDs in approval contract", unchecked(() -> {
+                Path temp = Files.createTempDirectory("ax-closure-rv14-");
                 try {
-                    V1OperationalGrant.validateApprovalFileOfflineOnly(
-                            badApproval, V1OperationalGrant.STAGE_B1_MISSION_ID,
-                            V1OperationalGrant.STAGE_B1_ORIGIN, digest);
-                    throw new AssertionError("Expected SecurityException for whitespace sessionId");
-                } catch (SecurityException expected) {
-                    Expect.isTrue(expected.getMessage().contains("invalid/mismatch"), "sessionId rejected cleanly");
+                    String digest = "d".repeat(64);
+                    Path badApproval = temp.resolve("approval");
+                    Files.writeString(badApproval,
+                            V1OperationalGrant.STAGE_B1_MISSION_ID + "\n"
+                            + V1OperationalGrant.STAGE_B1_ORIGIN + "\n"
+                            + digest + "\nbad session with space\n");
+                    Files.setPosixFilePermissions(badApproval, Set.of(PosixFilePermission.OWNER_READ));
+                    try {
+                        V1OperationalGrant.validateApprovalFileOfflineOnly(
+                                badApproval, V1OperationalGrant.STAGE_B1_MISSION_ID,
+                                V1OperationalGrant.STAGE_B1_ORIGIN, digest);
+                        throw new AssertionError("Expected SecurityException for whitespace sessionId");
+                    } catch (SecurityException expected) {
+                        Expect.isTrue(expected.getMessage().contains("invalid/mismatch"), "sessionId rejected cleanly");
+                    }
+                } finally {
+                    deleteRecursively(temp);
                 }
-            } finally {
-                deleteRecursively(temp);
-            }
-        }));
+            }));
+        }
 
         Harness.test("RV-16/17 discarded queued Repeater task and uncaught Error never strand physical leases", unchecked(() -> {
             V1TransportConfig cfg = new V1TransportConfig.Builder(V1ListenerPolicy.defaultInactiveListener())
@@ -272,89 +274,78 @@ public final class V1QualificationClosureTest {
         }));
 
         Harness.test("Defect 3: V1OperationalEntryPoint.runSession surfaces failed worker termination", unchecked(() -> {
-            Path temp = Files.createTempDirectory("ax-errata-term-");
-            try {
-                String digest = "f".repeat(64);
-                Path approval = temp.resolve("approval");
-                Files.writeString(approval,
-                        V1OperationalGrant.STAGE_B1_MISSION_ID + "\n"
-                        + V1OperationalGrant.STAGE_B1_ORIGIN + "\n"
-                        + digest + "\nsess-errata-term\n");
-                Files.setPosixFilePermissions(approval, Set.of(PosixFilePermission.OWNER_READ));
-                V1OperationalGrant offlineGrant = V1OperationalGrant.validateApprovalFileOfflineOnly(
-                        approval, V1OperationalGrant.STAGE_B1_MISSION_ID, V1OperationalGrant.STAGE_B1_ORIGIN, digest);
+            V1OperationalGrant offlineGrant = createOfflineGrant();
+            V1TransportConfig fastDeadlineCfg = new V1TransportConfig.Builder(V1ListenerPolicy.defaultInactiveListener())
+                    .allowedMethods(Set.of("GET"))
+                    .allowedOrigins(Set.of("http://127.0.0.1:48171"))
+                    .allowedPaths(Set.of("/"))
+                    .shutdownDeadlineMs(80)
+                    .build();
 
-                V1TransportConfig fastDeadlineCfg = new V1TransportConfig.Builder(V1ListenerPolicy.defaultInactiveListener())
-                        .allowedMethods(Set.of("GET"))
-                        .allowedOrigins(Set.of("http://127.0.0.1:48171"))
-                        .allowedPaths(Set.of("/"))
-                        .shutdownDeadlineMs(80)
-                        .build();
-
-                V1RestrictedHttpTransport.WireChannelFactory inertFactory = new V1RestrictedHttpTransport.WireChannelFactory() {
-                    @Override public V1RestrictedHttpTransport.WireListener bindLoopback(int port) {
-                        return new V1RestrictedHttpTransport.WireListener() {
-                            private volatile boolean closed;
-                            @Override public V1RestrictedHttpTransport.WireChannel accept() throws IOException {
-                                while (!closed) {
-                                    try { Thread.sleep(20); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
-                                }
-                                throw new IOException("closed");
+            V1RestrictedHttpTransport.WireChannelFactory inertFactory = new V1RestrictedHttpTransport.WireChannelFactory() {
+                @Override public V1RestrictedHttpTransport.WireListener bindLoopback(int port) {
+                    return new V1RestrictedHttpTransport.WireListener() {
+                        private volatile boolean closed;
+                        @Override public V1RestrictedHttpTransport.WireChannel accept() throws IOException {
+                            while (!closed) {
+                                try { Thread.sleep(20); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
                             }
-                            @Override public boolean isClosed() { return closed; }
-                            @Override public void close() { closed = true; }
-                        };
-                    }
-                    @Override public V1RestrictedHttpTransport.WireChannel connectApprovedOrigin(HttpService o, int c, int r) {
-                        throw new AssertionError("No outbound connection expected");
-                    }
-                };
-
-                Scope scope = new Scope();
-                scope.includeSite(LAB_ORIGIN);
-                Settings settings = new Settings();
-                V1DefaultAppearance.install(settings, null);
-                CountDownLatch stop = new CountDownLatch(1);
-                CountDownLatch workerStarted = new CountDownLatch(1);
-                CountDownLatch releaseHungWorker = new CountDownLatch(1);
-
-                try {
-                    V1OperationalEntryPoint.runSession(
-                            offlineGrant, fastDeadlineCfg, scope, settings, inertFactory,
-                            (g, s, proxy, rep, store, tok, cfg, onClose) -> {
-                                rep.accountant().submit(() -> {
-                                    workerStarted.countDown();
-                                    long end = System.currentTimeMillis() + 350L;
-                                    while (System.currentTimeMillis() < end) {
-                                        try {
-                                            releaseHungWorker.await(50, TimeUnit.MILLISECONDS);
-                                        } catch (InterruptedException ignored) {
-                                        }
-                                    }
-                                });
-                                try {
-                                    workerStarted.await(2, TimeUnit.SECONDS);
-                                } catch (InterruptedException ie) {
-                                    Thread.currentThread().interrupt();
-                                }
-                                stop.countDown();
-                                return null;
-                            },
-                            stop, false);
-                    throw new AssertionError("Expected runSession to throw when awaitTermination returns false");
-                } catch (IllegalStateException | V1ConsentGate.CleanupException expected) {
-                    Expect.isTrue(expected.getMessage().contains("did not terminate within"),
-                            "runSession surfaced failed worker termination: " + expected.getMessage());
-                } finally {
-                    releaseHungWorker.countDown();
+                            throw new IOException("closed");
+                        }
+                        @Override public boolean isClosed() { return closed; }
+                        @Override public void close() { closed = true; }
+                    };
                 }
+                @Override public V1RestrictedHttpTransport.WireChannel connectApprovedOrigin(HttpService o, int c, int r) {
+                    throw new AssertionError("No outbound connection expected");
+                }
+            };
+
+            Scope scope = new Scope();
+            scope.includeSite(LAB_ORIGIN);
+            Settings settings = new Settings();
+            V1DefaultAppearance.install(settings, null);
+            CountDownLatch stop = new CountDownLatch(1);
+            CountDownLatch workerStarted = new CountDownLatch(1);
+            CountDownLatch releaseHungWorker = new CountDownLatch(1);
+
+            try {
+                V1OperationalEntryPoint.runSession(
+                        offlineGrant, fastDeadlineCfg, scope, settings, inertFactory,
+                        (g, s, proxy, rep, store, tok, cfg, onClose) -> {
+                            rep.accountant().submit(() -> {
+                                workerStarted.countDown();
+                                long end = System.currentTimeMillis() + 350L;
+                                while (System.currentTimeMillis() < end) {
+                                    try {
+                                        releaseHungWorker.await(50, TimeUnit.MILLISECONDS);
+                                    } catch (InterruptedException ignored) {
+                                    }
+                                }
+                            });
+                            try {
+                                workerStarted.await(2, TimeUnit.SECONDS);
+                            } catch (InterruptedException ie) {
+                                Thread.currentThread().interrupt();
+                            }
+                            stop.countDown();
+                            return null;
+                        },
+                        stop, false);
+                throw new AssertionError("Expected runSession to throw when awaitTermination returns false");
+            } catch (IllegalStateException | V1ConsentGate.CleanupException expected) {
+                Expect.isTrue(expected.getMessage().contains("did not terminate within"),
+                        "runSession surfaced failed worker termination: " + expected.getMessage());
             } finally {
-                deleteRecursively(temp);
+                releaseHungWorker.countDown();
             }
         }));
     }
 
     private static V1OperationalGrant createOfflineGrant() throws IOException {
+        if (opensuite.core.Os.WINDOWS) {
+            return V1OperationalGrant.forOfflineIoTestOnly(V1OperationalGrant.STAGE_B1_ORIGIN);
+        }
         Path temp = Files.createTempDirectory("ax-closure-grant-");
         try {
             String digest = "e".repeat(64);

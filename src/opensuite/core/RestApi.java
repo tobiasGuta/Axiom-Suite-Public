@@ -140,6 +140,7 @@ public final class RestApi {
                             answer = error("413 Content Too Large", "Request body exceeds " + ResourceBudgets.MAX_REST_BODY_BYTES + " bytes.");
                             byte[] out = answer[1].getBytes(StandardCharsets.UTF_8);
                             writeJsonResponse(c.getOutputStream(), answer, out);
+                            HttpRejection.finish(c);
                             return;
                         }
                     }
@@ -147,7 +148,9 @@ public final class RestApi {
                 if (framingError != null) {
                     answer = error("400 Bad Request", framingError);
                 } else {
-                    byte[] body = ResourceBudgets.readBounded(in, length, "REST request body");
+                    // HTTP clients wait for a reply with the socket still open. The
+                    // validated length above is bounded and absent means zero.
+                    byte[] body = in.readNBytes((int) length);
                     if (body.length < length) {
                         answer = error("400 Bad Request", "Truncated REST request body.");
                     } else {
@@ -157,6 +160,7 @@ public final class RestApi {
             }
             byte[] out = answer[1].getBytes(StandardCharsets.UTF_8);
             writeJsonResponse(c.getOutputStream(), answer, out);
+            if (answer[0].startsWith("4")) HttpRejection.finish(c);
         } catch (Exception e) {
             Debug.error("rest api request failed", e);
         }

@@ -24,7 +24,6 @@ import opensuite.ui.api.SettingsHost;
 import opensuite.ui.api.TargetHost;
 
 import javax.swing.JButton;
-import javax.swing.JFrame;
 import javax.swing.JMenuItem;
 import javax.swing.JPopupMenu;
 import javax.swing.JTabbedPane;
@@ -316,7 +315,7 @@ public final class CanonicalProxyTargetTest {
 
         Harness.test("responsive Target layout at 1366x768 & 1920x1080 with font scaling, density, collapse/restore, and appearance continuity", () -> {
             SuiteContext ctx = new SuiteContext();
-            JFrame[] frameRef = new JFrame[1];
+            LayoutTestWindow[] frameRef = new LayoutTestWindow[1];
             try {
                 SwingUtilities.invokeAndWait(() -> {
                     ThemeManager.apply(ThemeProfile.slateTeal(), ctx.settings());
@@ -336,16 +335,11 @@ public final class CanonicalProxyTargetTest {
                             .severity(Issue.Severity.LOW).confidence(Issue.Confidence.FIRM)
                             .service(svc).path("/catalog").request(reqMsg).response(respMsg).build());
 
-                    JFrame f = new JFrame();
-                    f.setContentPane((Container) ui);
-                    f.setBounds(0, 0, 1880, 1040);
-                    f.setVisible(true);
-                    f.validate();
-                    frameRef[0] = f;
+                    frameRef[0] = new LayoutTestWindow(ui, 1880, 1040);
                 });
                 Thread.sleep(280);
                 SwingUtilities.invokeAndWait(() -> {
-                    JFrame f = frameRef[0];
+                    LayoutTestWindow f = frameRef[0];
                     TargetSiteMapView view = findAll(f.getContentPane(), TargetSiteMapView.class).get(0);
                     view.reloadRecords();
                     view.layoutSplitPanes();
@@ -365,7 +359,7 @@ public final class CanonicalProxyTargetTest {
                 // Shrink to 1366x768 -> Issues predictably auto-collapses so Request+Response stay usable!
                 resizeFrame(frameRef[0], 1366, 768);
                 SwingUtilities.invokeAndWait(() -> {
-                    JFrame f = frameRef[0];
+                    LayoutTestWindow f = frameRef[0];
                     TargetSiteMapView view = findAll(f.getContentPane(), TargetSiteMapView.class).get(0);
                     view.layoutSplitPanes();
                     f.validate();
@@ -405,7 +399,7 @@ public final class CanonicalProxyTargetTest {
                 // Re-widen to 1920x1080 -> restores wide Issues & Tree widths
                 resizeFrame(frameRef[0], 1920, 1080);
                 SwingUtilities.invokeAndWait(() -> {
-                    JFrame f = frameRef[0];
+                    LayoutTestWindow f = frameRef[0];
                     TargetSiteMapView view = findAll(f.getContentPane(), TargetSiteMapView.class).get(0);
                     view.layoutSplitPanes();
                     f.validate();
@@ -421,11 +415,11 @@ public final class CanonicalProxyTargetTest {
                 SwingUtilities.invokeAndWait(() -> { frameRef[0].dispose(); });
                 resizeFrame(frameRef[0], 1366, 768);
                 SwingUtilities.invokeAndWait(() -> {
-                    JFrame f = frameRef[0];
+                    LayoutTestWindow f = frameRef[0];
                     TargetSiteMapView view = findAll(f.getContentPane(), TargetSiteMapView.class).get(0);
                     view.layoutSplitPanes();
                     f.validate();
-                    Expect.equal(f.getWidth(), 1366, "frame width 1366 for mode/theme checks");
+                    Expect.equal(view.getWidth(), 1366, "view width for mode/theme checks");
                     view.tree().expandRow(0);
                     view.tree().setSelectionRow(0);
                     Expect.isTrue(view.itemsTable().getRowCount() >= 1, "Target Contents populated for selection");
@@ -610,26 +604,10 @@ public final class CanonicalProxyTargetTest {
         });
     }
 
-    private static void resizeFrame(JFrame f, int w, int h) throws Exception {
-        for (int attempt = 0; attempt < 6; attempt++) {
-            final int tryIdx = attempt;
-            SwingUtilities.invokeAndWait(() -> {
-                if (tryIdx == 2) f.setVisible(false);
-                f.setExtendedState(JFrame.NORMAL);
-                f.setBounds(0, 0, w, h);
-                f.setSize(w, h);
-                if (!f.isVisible()) f.setVisible(true);
-                f.validate();
-            });
-            Thread.sleep(90);
-            int[] cur = new int[2];
-            SwingUtilities.invokeAndWait(() -> {
-                f.validate();
-                cur[0] = f.getWidth();
-                cur[1] = f.getHeight();
-            });
-            if (cur[0] == w && cur[1] == h) break;
-        }
+    private static void resizeFrame(LayoutTestWindow window, int w, int h) throws Exception {
+        SwingUtilities.invokeAndWait(() -> window.sizeView(w, h));
+        // Drain resize listeners before measuring the nested split panes.
+        SwingUtilities.invokeAndWait(window::validate);
     }
 
     private static HttpExchange exchange(int ordinal, String method, String path, int status, String reason,

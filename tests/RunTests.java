@@ -13,6 +13,17 @@ public final class RunTests {
         System.out.println();
         // The app's own look, as Main sets it, so a window a test opens looks like the real one.
         opensuite.ui.Theme.install();
+        if (args.length == 1 && args[0].equals("--analysis")) {
+            analysis();
+            System.exit(Harness.report());
+        }
+        if (args.length == 1 && args[0].equals("--extensions")) {
+            extensions();
+            System.exit(Harness.report());
+        }
+        if (args.length > 0 && (args.length != 1 || !args[0].equals("--desktop"))) {
+            throw new IllegalArgumentException("Use --desktop, --analysis, --extensions or no arguments to run all suites.");
+        }
 
         new opensuite.core.ParameterParsingTest().run();
         new opensuite.core.MessageFramingRegressionTest().run();
@@ -211,6 +222,46 @@ public final class RunTests {
         new opensuite.ui.ExitPromptTest().run();
         new opensuite.ui.EvidenceMarkTest().run();
         new opensuite.core.SuiteContextRegistryTest().run();
+        if (args.length == 0) extensions();
+        new opensuite.core.ResourceHardeningTest().run();
+        new opensuite.session.CookieSessionIsolationTest().run();
+        if (args.length == 0) analysis();
+        new opensuite.ui.HttpEditorLayoutPerformanceTest().run();
+        new opensuite.ui.AdvisoryLayoutPerformanceTest().run();
+        new opensuite.ui.SplashWindowTest().run();
+        new opensuite.target.TargetCrawlPerformanceTest().run();
+        new opensuite.core.HttpMessageStartLineEquivalenceTest().run();
+        new opensuite.ui.SiteTreeDataPerformanceTest().run();
+        new opensuite.ui.TargetSelectionStabilityTest().run();
+        new opensuite.proxy.ProxyHistoryBurstPerformanceTest().run();
+        new opensuite.ui.GlyphPaintPerformanceTest().run();
+        new opensuite.dashboard.DashboardIssueSortPerformanceTest().run();
+
+        System.exit(Harness.report());
+    }
+
+    private static void analysis() {
+        new opensuite.analysis.PassiveEngineTest().run();
+        new opensuite.analysis.PassiveEngineNoiseAndFixesTest().run();
+        new opensuite.ui.IssueEvidenceTest().run();
+        new opensuite.ui.ReviewWorkspaceTest().run();
+        new opensuite.analysis.ContextEvidenceTest().run();
+        new opensuite.dashboard.InventoryTest().run();
+        new opensuite.analysis.CoreReconAnalyzersTest().run();
+        new opensuite.analysis.DeclarativeRulesTest().run();
+        new opensuite.analysis.ACheckTest().run();
+        new opensuite.analysis.Wave1BlockersRegressionTest().run();
+        new opensuite.analysis.Wave2ReliabilityRegressionTest().run();
+        new opensuite.analysis.Wave4MergeGateTest().run();
+        new opensuite.analysis.Wave5SignOffTest().run();
+        new opensuite.analysis.Wave6ConfidentialitySignOffTest().run();
+        new opensuite.analysis.rules.headers.HeaderAndCookieRulesTest().run();
+        new opensuite.analysis.rules.cors.CorsAndCsrfRulesTest().run();
+        new opensuite.analysis.rules.secrets.SecretsAndAuthRulesTest().run();
+        new opensuite.analysis.rules.disclosure.DisclosureAndCacheRulesTest().run();
+    }
+
+    private static void extensions() {
         new opensuite.extensions.ExtensionLoaderTest().run();
         new opensuite.script.ScriptApiTest().run();
         new opensuite.script.ScriptCompilerTest().run();
@@ -230,37 +281,5 @@ public final class RunTests {
         new opensuite.extensions.ScriptLibraryCheckTest().run();
         new opensuite.extensions.ScriptRuntimeTest().run();
         new opensuite.extensions.ScanCheckTabTest().run();
-        new opensuite.core.ResourceHardeningTest().run();
-        new opensuite.session.CookieSessionIsolationTest().run();
-        new opensuite.analysis.PassiveEngineTest().run();
-        new opensuite.analysis.PassiveEngineNoiseAndFixesTest().run();
-        new opensuite.ui.IssueEvidenceTest().run();
-        new opensuite.ui.ReviewWorkspaceTest().run();
-        new opensuite.analysis.ContextEvidenceTest().run();
-        new opensuite.dashboard.InventoryTest().run();
-        new opensuite.analysis.CoreReconAnalyzersTest().run();
-        new opensuite.analysis.DeclarativeRulesTest().run();
-        new opensuite.analysis.ACheckTest().run();
-        new opensuite.analysis.Wave1BlockersRegressionTest().run();
-        new opensuite.analysis.Wave2ReliabilityRegressionTest().run();
-        new opensuite.analysis.Wave4MergeGateTest().run();
-        new opensuite.analysis.Wave5SignOffTest().run();
-        new opensuite.analysis.Wave6ConfidentialitySignOffTest().run();
-        new opensuite.analysis.rules.headers.HeaderAndCookieRulesTest().run();
-        new opensuite.analysis.rules.cors.CorsAndCsrfRulesTest().run();
-        new opensuite.analysis.rules.secrets.SecretsAndAuthRulesTest().run();
-        new opensuite.analysis.rules.disclosure.DisclosureAndCacheRulesTest().run();
-        new opensuite.ui.HttpEditorLayoutPerformanceTest().run();
-        new opensuite.ui.AdvisoryLayoutPerformanceTest().run();
-        new opensuite.ui.SplashWindowTest().run();
-        new opensuite.target.TargetCrawlPerformanceTest().run();
-        new opensuite.core.HttpMessageStartLineEquivalenceTest().run();
-        new opensuite.ui.SiteTreeDataPerformanceTest().run();
-        new opensuite.ui.TargetSelectionStabilityTest().run();
-        new opensuite.proxy.ProxyHistoryBurstPerformanceTest().run();
-        new opensuite.ui.GlyphPaintPerformanceTest().run();
-        new opensuite.dashboard.DashboardIssueSortPerformanceTest().run();
-
-        System.exit(Harness.report());
     }
 }

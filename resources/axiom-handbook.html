@@ -2748,14 +2748,22 @@ Build label: sample
 
     <a href="#contents">Back to contents</a></article><article id="guide-install"><h1 id="guide-install-install-and-troubleshoot">Install and troubleshoot</h1>
 
-<p>The commands below use Bash from the repository root. You need a graphical desktop and a full <strong>JDK 25</strong> with <code class="language-plaintext highlighter-rouge">java</code> and <code class="language-plaintext highlighter-rouge">javac</code>. The desktop build verifies the contents of the lib directory against the pinned checksums. Keep additional archives outside that directory. Install sha256sum or shasum for this check. The scripts prefer an existing portable JDK in <code class="language-plaintext highlighter-rouge">jdk/</code>. Otherwise they use the programs on your path. Python 3 is used by the test and documentation tools.</p>
+<h2 id="guide-install-run-the-standalone-jar">Run the standalone JAR</h2>
+
+<p>Install JDK 25 and download <code class="language-plaintext highlighter-rouge">axiom-suite-v1.0.0-beta.2.jar</code> and <code class="language-plaintext highlighter-rouge">SHA256SUMS</code> from the <a href="https://github.com/tobiasGuta/Axiom-Suite-Public/releases/tag/v1.0.0-beta.2">beta.2 release</a>. Check the JAR against its SHA-256 entry. From the download folder, run the same command on Windows, macOS or Linux.</p>
+
+<div class="language-sh highlighter-rouge"><div class="highlight"><pre class="highlight"><code>java <span class="nt">-jar</span> axiom-suite-v1.0.0-beta.2.jar <span class="nt">--inert</span>
+</code></pre></div></div>
+
+<p>This keeps automatic proxy listeners off at startup. Omit <code class="language-plaintext highlighter-rouge">--inert</code> to use your saved listener settings.</p>
 
 <h2 id="guide-install-build-from-source">Build from source</h2>
 
-<p>If you already have a checkout, use it. Otherwise run <code class="language-plaintext highlighter-rouge">git clone https://github.com/tobiasGuta/Axiom-Suite-Public.git</code> and change into <code class="language-plaintext highlighter-rouge">Axiom-Suite-Public</code>. Check which branch you have before comparing the window with this guide.</p>
+<p>The source build commands use Bash from the repository root. You need a graphical desktop and a full <strong>JDK 25</strong> with <code class="language-plaintext highlighter-rouge">java</code> and <code class="language-plaintext highlighter-rouge">javac</code>. The desktop build verifies the contents of the lib directory against the pinned checksums. Keep additional archives outside that directory. Install sha256sum or shasum for this check. The scripts prefer an existing portable JDK in <code class="language-plaintext highlighter-rouge">jdk/</code>. Otherwise they use the programs on your path. Python 3 is used by the test and documentation tools.</p>
 
-<div class="language-sh highlighter-rouge"><div class="highlight"><pre class="highlight"><code>git status <span class="nt">-sb</span>
-java <span class="nt">-version</span>
+<p>For the release sources, unpack <code class="language-plaintext highlighter-rouge">axiom-source.tar.gz</code> and enter the <code class="language-plaintext highlighter-rouge">axiom</code> folder. For a Git checkout, run <code class="language-plaintext highlighter-rouge">git clone https://github.com/tobiasGuta/Axiom-Suite-Public.git</code> and enter <code class="language-plaintext highlighter-rouge">Axiom-Suite-Public</code>. Use <code class="language-plaintext highlighter-rouge">git checkout v1.0.0-beta.2</code> for this release.</p>
+
+<div class="language-sh highlighter-rouge"><div class="highlight"><pre class="highlight"><code>java <span class="nt">-version</span>
 javac <span class="nt">-version</span>
 <span class="nb">sha256sum</span> <span class="nt">-c</span> v1/lib-pins.sha256
 ./build.sh
@@ -2871,10 +2879,10 @@ javac <span class="nt">-version</span>
 
 <div class="language-sh highlighter-rouge"><div class="highlight"><pre class="highlight"><code>git status <span class="nt">-sb</span>
 git log <span class="nt">-1</span> <span class="nt">--oneline</span>
-<span class="nb">sha256sum</span> <span class="nt">-c</span> v1/lib-pins.sha256
+bash tools/verify-libraries.sh
 </code></pre></div></div>
 
-<p>The four entries cover <code class="language-plaintext highlighter-rouge">bcpkix</code>, <code class="language-plaintext highlighter-rouge">bcprov</code> and <code class="language-plaintext highlighter-rouge">bcutil</code> 1.87 and Brotli <code class="language-plaintext highlighter-rouge">dec</code> 0.1.2. A match compares the files with the pins in the same checkout. It does not authenticate a downloaded application or identify uncommitted edits.</p>
+<p>The script uses <code class="language-plaintext highlighter-rouge">sha256sum</code> or <code class="language-plaintext highlighter-rouge">shasum</code> and exits silently on success. The four entries cover <code class="language-plaintext highlighter-rouge">bcpkix</code>, <code class="language-plaintext highlighter-rouge">bcprov</code> and <code class="language-plaintext highlighter-rouge">bcutil</code> 1.87 and Brotli <code class="language-plaintext highlighter-rouge">dec</code> 0.1.2. A match compares the files with the pins in the same checkout. It does not authenticate a downloaded application or identify uncommitted edits.</p>
 
 <h2 id="guide-verify-compile-the-restricted-source-set">Compile the restricted source set</h2>
 
@@ -2890,41 +2898,38 @@ git log <span class="nt">-1</span> <span class="nt">--oneline</span>
 jar tf dist/opensuite.jar | <span class="nb">grep</span> <span class="s1">'analysis/declarative/defaults/.*json'</span>
 </code></pre></div></div>
 
-<p>Tests require a display. On Linux, a virtual display such as <code class="language-plaintext highlighter-rouge">xvfb-run -a ./test.sh</code> can isolate the appearance checks from desktop font scaling. The script recreates <code class="language-plaintext highlighter-rouge">build/</code> and <code class="language-plaintext highlighter-rouge">build-tests/</code>. Use the process exit code and phase summaries to judge the run. Several tests deliberately generate malformed data and log expected errors.</p>
+<p>Run the scripts in Bash with JDK 25 and a graphical session. Use Git Bash on Windows. On a Linux machine without a desktop, run <code class="language-plaintext highlighter-rouge">xvfb-run -a ./test.sh</code>. Both build and test recreate <code class="language-plaintext highlighter-rouge">build/</code>, so let one finish before starting the other.</p>
+
+<h3 id="guide-verify-what-runs-on-each-platform">What runs on each platform</h3>
+
+<p>Every desktop runs the core tests, the Swing and HexView suites, and the portable V1 tests. These cover project recovery, request handling, the browser installer, layout, consent, cancellation and cleanup. The remaining checks depend on the host.</p>
 
 <table>
   <thead>
     <tr>
-      <th>Phase</th>
-      <th>Reference run</th>
-      <th>What it checks</th>
+      <th>Host</th>
+      <th>Extra checks and prerequisites</th>
     </tr>
   </thead>
   <tbody>
     <tr>
-      <td>Core</td>
-      <td>244 suites, 1,359 cases</td>
-      <td>HTTP, rules, scope, storage, project recovery, evidence, review, Repeater and UI performance</td>
+      <td>Linux</td>
+      <td>Runs the full V1 suite, including POSIX approval files and the mocked Fedora Secret Service helper. Both offline Python suites run. Install Python 3 and Mesa EGL. The display check expects <code class="language-plaintext highlighter-rouge">/usr/share/glvnd/egl_vendor.d/50_mesa.json</code>.</td>
     </tr>
     <tr>
-      <td>Canonical UI and HexView</td>
-      <td>8 suites, 36 cases</td>
-      <td>Layout, interactions and byte views</td>
+      <td>macOS</td>
+      <td>Runs the POSIX approval tests, checks that the Linux credential helper refuses access and runs both offline Python suites. The display test checks the configured Mesa path without requiring that Linux file on disk.</td>
     </tr>
     <tr>
-      <td>Hardened V1 and seal</td>
-      <td>12 runs, 68 cases</td>
-      <td>Restricted runtime, consent, transport and isolated seal checks</td>
-    </tr>
-    <tr>
-      <td>Offline Python</td>
-      <td>9 + 72 cases</td>
-      <td>Stage B1 and B2 qualification</td>
+      <td>Windows</td>
+      <td>Tests access control lists on NTFS. The log identifies checks that need POSIX permissions. The other V1 tests use offline fixtures and verify that the Linux credential helper refuses access. The Unix Python suites are skipped.</td>
     </tr>
   </tbody>
 </table>
 
-<p>The reference run totals <strong>1,544 checks</strong>. Counts change as tests are added. A green run does not measure false positives on your application. Check that the JAR includes <code class="language-plaintext highlighter-rouge">exposures.json</code>, <code class="language-plaintext highlighter-rouge">hunt-params.json</code>, <code class="language-plaintext highlighter-rouge">secrets.json</code> and <code class="language-plaintext highlighter-rouge">stack-traces.json</code>.</p>
+<p>Use Linux for the full lab check and the separate restricted build. An offline fixture cannot authorize a live session. Desktop CI builds a JAR and exercises the tests. It does not install a native application or verify signing.</p>
+
+<p>Read the phase summaries and the exit code. Tests that deliberately submit invalid input can log errors during a passing run. The case count varies by platform. Check that the JAR includes <code class="language-plaintext highlighter-rouge">exposures.json</code>, <code class="language-plaintext highlighter-rouge">hunt-params.json</code>, <code class="language-plaintext highlighter-rouge">secrets.json</code> and <code class="language-plaintext highlighter-rouge">stack-traces.json</code>.</p>
 
 <h2 id="guide-verify-check-a-packaged-build-for-noise">Check a packaged build for noise</h2>
 

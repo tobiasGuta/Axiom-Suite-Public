@@ -220,25 +220,27 @@ public final class V1StageB2TlsTest {
             expectSecurity(() -> V1TlsTrustPolicy.fromPinnedCertificate(leafOnly.cert, leafPin),
                     "Non-CA leaf certificate rejected as pinned trust anchor");
 
-            Path dir = Files.createTempDirectory("ax-b2a-pem-perm");
-            try {
-                Path pem = dir.resolve("fixture-ca.pem");
-                Files.writeString(pem, toPem(ca1.cert), StandardCharsets.US_ASCII);
-                Files.setPosixFilePermissions(pem, Set.of(
-                        PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE, PosixFilePermission.GROUP_WRITE));
-                expectSecurity(() -> V1TlsTrustPolicy.fromPinnedPemFile(pem, pin1),
-                        "Group-writable fixture CA PEM rejected");
+            if (V1LabFixtures.posix("B2A-03 PEM permissions")) {
+                Path dir = Files.createTempDirectory("ax-b2a-pem-perm");
+                try {
+                    Path pem = dir.resolve("fixture-ca.pem");
+                    Files.writeString(pem, toPem(ca1.cert), StandardCharsets.US_ASCII);
+                    Files.setPosixFilePermissions(pem, Set.of(
+                            PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE, PosixFilePermission.GROUP_WRITE));
+                    expectSecurity(() -> V1TlsTrustPolicy.fromPinnedPemFile(pem, pin1),
+                            "Group-writable fixture CA PEM rejected");
 
-                Files.setPosixFilePermissions(pem, Set.of(
-                        PosixFilePermission.OWNER_READ, PosixFilePermission.OTHERS_WRITE));
-                expectSecurity(() -> V1TlsTrustPolicy.fromPinnedPemFile(pem, pin1),
-                        "World-writable fixture CA PEM rejected");
+                    Files.setPosixFilePermissions(pem, Set.of(
+                            PosixFilePermission.OWNER_READ, PosixFilePermission.OTHERS_WRITE));
+                    expectSecurity(() -> V1TlsTrustPolicy.fromPinnedPemFile(pem, pin1),
+                            "World-writable fixture CA PEM rejected");
 
-                Files.setPosixFilePermissions(pem, Set.of(PosixFilePermission.OWNER_READ));
-                V1TlsTrustPolicy ok = V1TlsTrustPolicy.fromPinnedPemFile(pem, pin1);
-                Expect.equal(ok.pinnedCertSha256(), pin1, "Strict 0400 PEM accepted");
-            } finally {
-                deleteTree(dir);
+                    Files.setPosixFilePermissions(pem, Set.of(PosixFilePermission.OWNER_READ));
+                    V1TlsTrustPolicy ok = V1TlsTrustPolicy.fromPinnedPemFile(pem, pin1);
+                    Expect.equal(ok.pinnedCertSha256(), pin1, "Strict 0400 PEM accepted");
+                } finally {
+                    deleteTree(dir);
+                }
             }
         });
 
@@ -323,44 +325,47 @@ public final class V1StageB2TlsTest {
             String runtimeDigest = "a".repeat(64);
             Path dir = Files.createTempDirectory("ax-b2a-grants");
             try {
-                Path b1File = dir.resolve("b1-approval");
-                Files.writeString(b1File,
-                        V1OperationalGrant.STAGE_B1_MISSION_ID + "\n"
-                                + V1OperationalGrant.STAGE_B1_ORIGIN + "\n"
-                                + runtimeDigest + "\n"
-                                + "sess-b1\n",
-                        StandardCharsets.UTF_8);
-                Files.setPosixFilePermissions(b1File, Set.of(PosixFilePermission.OWNER_READ));
+                if (V1LabFixtures.posix("B2A-07 approval file format")) {
+                    Path b1File = dir.resolve("b1-approval");
+                    Files.writeString(b1File,
+                            V1OperationalGrant.STAGE_B1_MISSION_ID + "\n"
+                                    + V1OperationalGrant.STAGE_B1_ORIGIN + "\n"
+                                    + runtimeDigest + "\n"
+                                    + "sess-b1\n",
+                            StandardCharsets.UTF_8);
+                    Files.setPosixFilePermissions(b1File, Set.of(PosixFilePermission.OWNER_READ));
 
-                Path b2File = dir.resolve("b2-approval");
-                Files.writeString(b2File,
-                        V1OperationalGrant.STAGE_B2_MISSION_ID + "\n"
-                                + V1OperationalGrant.STAGE_B2_ORIGIN + "\n"
-                                + runtimeDigest + "\n"
-                                + "sess-b2\n"
-                                + pin + "\n",
-                        StandardCharsets.UTF_8);
-                Files.setPosixFilePermissions(b2File, Set.of(PosixFilePermission.OWNER_READ));
+                    Path b2File = dir.resolve("b2-approval");
+                    Files.writeString(b2File,
+                            V1OperationalGrant.STAGE_B2_MISSION_ID + "\n"
+                                    + V1OperationalGrant.STAGE_B2_ORIGIN + "\n"
+                                    + runtimeDigest + "\n"
+                                    + "sess-b2\n"
+                                    + pin + "\n",
+                            StandardCharsets.UTF_8);
+                    Files.setPosixFilePermissions(b2File, Set.of(PosixFilePermission.OWNER_READ));
 
-                V1OperationalGrant g1 = V1OperationalGrant.validateApprovalFileOfflineOnly(
-                        b1File, V1OperationalGrant.STAGE_B1_MISSION_ID, V1OperationalGrant.STAGE_B1_ORIGIN, runtimeDigest);
-                Expect.isFalse(g1.isStageB2Https(), "B-1 grant is not B-2 HTTPS");
-                Expect.isFalse(g1.liveSocketsPermitted(), "Offline B-1 grant never permits live sockets");
+                    V1OperationalGrant g1 = V1OperationalGrant.validateApprovalFileOfflineOnly(
+                            b1File, V1OperationalGrant.STAGE_B1_MISSION_ID, V1OperationalGrant.STAGE_B1_ORIGIN, runtimeDigest);
+                    Expect.isFalse(g1.isStageB2Https(), "B-1 grant is not B-2 HTTPS");
+                    Expect.isFalse(g1.liveSocketsPermitted(), "Offline B-1 grant never permits live sockets");
 
-                V1OperationalGrant g2 = V1OperationalGrant.validateStageB2ApprovalOfflineOnly(
-                        b2File, V1OperationalGrant.STAGE_B2_MISSION_ID, V1OperationalGrant.STAGE_B2_ORIGIN, runtimeDigest, pin);
-                Expect.isTrue(g2.isStageB2Https(), "B-2 5-line grant verified");
-                Expect.isFalse(g2.liveSocketsPermitted(), "Offline B-2 grant never permits live sockets");
+                    V1OperationalGrant g2 = V1OperationalGrant.validateStageB2ApprovalOfflineOnly(
+                            b2File, V1OperationalGrant.STAGE_B2_MISSION_ID, V1OperationalGrant.STAGE_B2_ORIGIN, runtimeDigest, pin);
+                    Expect.isTrue(g2.isStageB2Https(), "B-2 5-line grant verified");
+                    Expect.isFalse(g2.liveSocketsPermitted(), "Offline B-2 grant never permits live sockets");
 
-                expectSecurity(() -> V1OperationalGrant.validateStageB2ApprovalOfflineOnly(
-                                b1File, V1OperationalGrant.STAGE_B2_MISSION_ID, V1OperationalGrant.STAGE_B2_ORIGIN, runtimeDigest, pin),
-                        "4-line B-1 approval rejected by Stage B-2 validator");
-                expectSecurity(() -> V1OperationalGrant.validateApprovalFileOfflineOnly(
-                                b2File, V1OperationalGrant.STAGE_B1_MISSION_ID, V1OperationalGrant.STAGE_B1_ORIGIN, runtimeDigest),
-                        "5-line B-2 approval rejected by Stage B-1 validator");
-                expectSecurity(() -> V1OperationalGrant.validateStageB2ApprovalOfflineOnly(
-                                b2File, V1OperationalGrant.STAGE_B2_MISSION_ID, V1OperationalGrant.STAGE_B2_ORIGIN, runtimeDigest, "f".repeat(64)),
-                        "Mismatched CA pin rejected by Stage B-2 validator");
+                    expectSecurity(() -> V1OperationalGrant.validateStageB2ApprovalOfflineOnly(
+                                    b1File, V1OperationalGrant.STAGE_B2_MISSION_ID, V1OperationalGrant.STAGE_B2_ORIGIN, runtimeDigest, pin),
+                            "4-line B-1 approval rejected by Stage B-2 validator");
+                    expectSecurity(() -> V1OperationalGrant.validateApprovalFileOfflineOnly(
+                                    b2File, V1OperationalGrant.STAGE_B1_MISSION_ID, V1OperationalGrant.STAGE_B1_ORIGIN, runtimeDigest),
+                            "5-line B-2 approval rejected by Stage B-1 validator");
+                    expectSecurity(() -> V1OperationalGrant.validateStageB2ApprovalOfflineOnly(
+                                    b2File, V1OperationalGrant.STAGE_B2_MISSION_ID, V1OperationalGrant.STAGE_B2_ORIGIN, runtimeDigest, "f".repeat(64)),
+                            "Mismatched CA pin rejected by Stage B-2 validator");
+                }
+
                 expectSecurity(() -> V1TransportConfig.restrictedSyntheticHttpsLabProfile("not-hex"),
                         "HTTPS config requires valid 64-char hex CA pin");
                 expectSecurity(() -> V1OperationalGrant.admitConfinedStageB2("http://127.0.0.1:48171"),
@@ -746,12 +751,22 @@ public final class V1StageB2TlsTest {
 
                 Expect.isTrue(Files.exists(disp.storePath()), "ca-v1.p12 created");
                 Expect.equal(backend.activeEntryCount(), 1, "Disposable secret stored");
-                Expect.equal(Files.getPosixFilePermissions(dispDir),
-                        Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE, PosixFilePermission.OWNER_EXECUTE),
-                        "CA dir is 0700");
-                Expect.equal(Files.getPosixFilePermissions(disp.storePath()),
-                        Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE),
-                        "CA store is 0600");
+                if (opensuite.core.Os.WINDOWS) {
+                    for (Path path : List.of(dispDir, disp.storePath())) {
+                        var acl = Files.getFileAttributeView(path, java.nio.file.attribute.AclFileAttributeView.class);
+                        var entries = acl.getAcl();
+                        Expect.equal(entries.size(), 1, "CA material has one access entry");
+                        Expect.equal(entries.get(0).principal(), acl.getOwner(), "CA material is owner-only");
+                        Expect.equal(entries.get(0).type(), java.nio.file.attribute.AclEntryType.ALLOW, "owner granted access");
+                    }
+                } else {
+                    Expect.equal(Files.getPosixFilePermissions(dispDir),
+                            Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE, PosixFilePermission.OWNER_EXECUTE),
+                            "CA dir is 0700");
+                    Expect.equal(Files.getPosixFilePermissions(disp.storePath()),
+                            Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE),
+                            "CA store is 0600");
+                }
 
                 Path exportedPem = root.resolve("exported-proxy-ca.pem");
                 disp.exportPublicCertificatePem(exportedPem);

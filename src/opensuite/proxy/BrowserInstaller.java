@@ -95,7 +95,8 @@ public final class BrowserInstaller {
             progress.at("Unpacking", -1, -1);
             Path out = tmp.resolve("out");
             unzip(chromeZip, out, cancelled);
-            unzip(driverZip, out, cancelled);
+            Path driverOut = tmp.resolve("driver");
+            unzip(driverZip, driverOut, cancelled);
             Path chrome = out.resolve(b.name());
             if (!Files.isRegularFile(chrome.resolve(b.binary()))) throw new IOException("The download did not contain the browser.");
             Files.writeString(chrome.resolve("REVISION"), b.revision() + "\n");
@@ -105,7 +106,7 @@ public final class BrowserInstaller {
             deleteTree(dest);
             Files.move(chrome, dest, StandardCopyOption.ATOMIC_MOVE);
             String driverFile = b == WINDOWS ? "chromedriver.exe" : "chromedriver";
-            Path driver = out.resolve(b.driverName()).resolve(driverFile);
+            Path driver = driverOut.resolve(b.driverName()).resolve(driverFile);
             if (Files.isRegularFile(driver)) Files.move(driver, browserDir.toPath().resolve(driverFile), StandardCopyOption.REPLACE_EXISTING);
         } finally {
             deleteTree(tmp);
@@ -160,11 +161,21 @@ public final class BrowserInstaller {
 
     static void unzipBounded(Path zip, Path dir, BooleanSupplier cancelled, int maxEntries, long maxExpandedBytes) throws IOException {
         Path root = dir.toAbsolutePath().normalize();
-        Files.createDirectories(root);
-        // A macOS app bundle needs its symbolic links and file modes, which this
-        // reader drops; the system's own unpacker keeps them, once every name is checked.
-        if (opensuite.core.Os.MAC) { unzipKeepingLinks(zip, root, cancelled, maxEntries, maxExpandedBytes); return; }
-        boolean ok = false;
+        // Own a fresh directory per archive. Never delete an existing installation on failure.
+        Files.createDirectories(root.getParent());
+        Files.createDirectory(root);
+        try {
+            // The native unpacker preserves the links and modes in macOS app bundles.
+            if (opensuite.core.Os.MAC) unzipKeepingLinks(zip, root, cancelled, maxEntries, maxExpandedBytes);
+            else unzipFiles(zip, root, cancelled, maxEntries, maxExpandedBytes);
+        } catch (IOException | RuntimeException failure) {
+            try { deleteTree(root); } catch (IOException cleanup) { failure.addSuppressed(cleanup); }
+            throw failure;
+        }
+    }
+
+    private static void unzipFiles(Path zip, Path root, BooleanSupplier cancelled,
+                                   int maxEntries, long maxExpandedBytes) throws IOException {
         try (ZipInputStream in = new ZipInputStream(Files.newInputStream(zip))) {
             int entries = 0;
             long totalBytes = 0;
@@ -185,11 +196,6 @@ public final class BrowserInstaller {
                 }
                 if (runnable(to)) to.toFile().setExecutable(true, false);
             }
-            ok = true;
-        } finally {
-            if (!ok) {
-                try { deleteTree(root); } catch (IOException ignored) {}
-            }
         }
     }
 
@@ -197,7 +203,10 @@ public final class BrowserInstaller {
         try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(zip.toFile())) {
             int entries = 0;
             long declaredTotal = 0;
-            for (ZipEntry e : java.util.Collections.list(z.entries())) {
+            var all = z.entries();
+            while (all.hasMoreElements()) {
+                if (cancelled != null && cancelled.getAsBoolean()) throw new IOException("Cancelled.");
+                ZipEntry e = all.nextElement();
                 entries++;
                 if (entries > maxEntries) throw new IOException("Archive exceeds entry count limit (" + maxEntries + ")");
                 if (!opensuite.core.ResourceBudgets.isSafeArchiveEntry(e.getName())
@@ -205,22 +214,27 @@ public final class BrowserInstaller {
                     throw new IOException("The archive contains a path outside the extraction directory: " + e.getName());
                 }
                 long sz = e.getSize();
-                if (sz > 0) {
-                    declaredTotal += sz;
-                    if (declaredTotal > maxExpandedBytes) throw new IOException("Archive exceeds expanded-size limit");
+                if (sz < 0 || sz > maxExpandedBytes - declaredTotal) {
+                    throw new IOException("Archive exceeds expanded-size limit or has an unknown size");
                 }
+                declaredTotal += sz;
             }
         }
         if (cancelled != null && cancelled.getAsBoolean()) throw new IOException("Cancelled.");
+        Process p = new ProcessBuilder("/usr/bin/ditto", "-x", "-k", zip.toString(), root.toString())
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.DISCARD).start();
         try {
-            Process p = new ProcessBuilder("/usr/bin/ditto", "-x", "-k", zip.toString(), root.toString())
-                    .redirectErrorStream(true).start();
-            String said = new String(p.getInputStream().readAllBytes()).trim();
-            if (p.waitFor() != 0) throw new IOException("Could not unpack the download: " + said);
+            while (!p.waitFor(100, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                if (cancelled != null && cancelled.getAsBoolean()) throw new IOException("Cancelled.");
+            }
+            if (p.exitValue() != 0) throw new IOException("Could not unpack the download (ditto exit " + p.exitValue() + ").");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            try { deleteTree(root); } catch (IOException ignored) {}
-            throw new IOException("Cancelled.");
+            throw new IOException("Cancelled.", e);
+        } finally {
+            // Stop the writer before the caller removes partial files.
+            if (p.isAlive()) p.destroyForcibly().onExit().join();
         }
     }
 

@@ -61,54 +61,59 @@ public final class V1PreOperationalCorrectionsTest {
                 }
             }
 
-            Path temp = createTempDir("rv14-grant");
-            try {
-                String digest = "b".repeat(64);
-                Path approval = temp.resolve("approval");
-                Path symlink = temp.resolve("approval-link");
-                Files.writeString(approval,
-                        V1OperationalGrant.STAGE_B1_MISSION_ID + "\n"
-                        + V1OperationalGrant.STAGE_B1_ORIGIN + "\n"
-                        + digest + "\nsess-rv14\n");
-                Files.setPosixFilePermissions(approval, Set.of(PosixFilePermission.OWNER_READ));
-                Files.createSymbolicLink(symlink, approval);
+            V1OperationalGrant offlineGrant;
+            if (V1LabFixtures.posix("RV-14 symlink and approval file")) {
+                Path temp = createTempDir("rv14-grant");
+                try {
+                    String digest = "b".repeat(64);
+                    Path approval = temp.resolve("approval");
+                    Path symlink = temp.resolve("approval-link");
+                    Files.writeString(approval,
+                            V1OperationalGrant.STAGE_B1_MISSION_ID + "\n"
+                            + V1OperationalGrant.STAGE_B1_ORIGIN + "\n"
+                            + digest + "\nsess-rv14\n");
+                    Files.setPosixFilePermissions(approval, Set.of(PosixFilePermission.OWNER_READ));
+                    Files.createSymbolicLink(symlink, approval);
 
-                expectSecurity(() -> V1OperationalGrant.validateApprovalFileOfflineOnly(
-                        symlink, V1OperationalGrant.STAGE_B1_MISSION_ID, V1OperationalGrant.STAGE_B1_ORIGIN, digest),
-                        "symlinked approval file rejected");
-                expectSecurity(() -> V1OperationalGrant.validateApprovalFileOfflineOnly(
-                        approval, V1OperationalGrant.STAGE_B1_MISSION_ID, V1OperationalGrant.STAGE_B1_ORIGIN, "c".repeat(64)),
-                        "mismatched runtime digest rejected");
+                    expectSecurity(() -> V1OperationalGrant.validateApprovalFileOfflineOnly(
+                            symlink, V1OperationalGrant.STAGE_B1_MISSION_ID, V1OperationalGrant.STAGE_B1_ORIGIN, digest),
+                            "symlinked approval file rejected");
+                    expectSecurity(() -> V1OperationalGrant.validateApprovalFileOfflineOnly(
+                            approval, V1OperationalGrant.STAGE_B1_MISSION_ID, V1OperationalGrant.STAGE_B1_ORIGIN, "c".repeat(64)),
+                            "mismatched runtime digest rejected");
 
-                V1OperationalGrant offlineGrant = V1OperationalGrant.validateApprovalFileOfflineOnly(
-                        approval, V1OperationalGrant.STAGE_B1_MISSION_ID, V1OperationalGrant.STAGE_B1_ORIGIN, digest);
-                Expect.isFalse(offlineGrant.liveSocketsPermitted(), "offline validated grant has liveSocketsPermitted=false");
-
-                // RealLoopbackSocketFactory refuses both bind and connect on offline grant
-                V1TransportConfig cfg = V1TransportConfig.restrictedSyntheticLabProfile();
-                V1ConsentGate gate = new V1ConsentGate();
-                gate.openApplicationInert();
-                gate.grantProjectConsent(V1ConsentGate.ProjectMode.TEMPORARY_MEMORY, true);
-                V1ConsentGate.ConsentToken tok = gate.authorizeListener(cfg.listenerCopy(), cfg.configFingerprint(), true);
-                Scope scope = new Scope();
-                scope.includeSite(LAB_ORIGIN);
-                V1TransportAdmission admission = new V1TransportAdmission(gate, cfg, scope, new Settings());
-                V1BoundedExchangeStore store = new V1BoundedExchangeStore(cfg.maxHistoryRecords(), cfg.maxHistoryBytes());
-                V1ResourceAccountant accountant = new V1ResourceAccountant(cfg);
-
-                V1RestrictedHttpTransport realTransport = new V1RestrictedHttpTransport(offlineGrant, admission, store, accountant);
-                expectSecurity(() -> realTransport.bindLoopback("127.0.0.1", 48172, cfg),
-                        "RealLoopbackSocketFactory refuses bindLoopback without live operational grant");
-                V1TransportAdmission.AdmissionReceipt receipt = admission.admitOutbound(tok, LAB_ORIGIN, "GET", "/", 64, 0);
-                HttpClient.Result res = realTransport.forward(receipt,
-                        new HttpMessage("GET / HTTP/1.1\r\nHost: 127.0.0.1:48171\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII)),
-                        null);
-                Expect.isFalse(res.ok(), "RealLoopbackSocketFactory refuses connect without live operational grant");
-            } catch (IOException e) {
-                throw new RuntimeException(e);
-            } finally {
-                deleteTree(temp);
+                    offlineGrant = V1OperationalGrant.validateApprovalFileOfflineOnly(
+                            approval, V1OperationalGrant.STAGE_B1_MISSION_ID, V1OperationalGrant.STAGE_B1_ORIGIN, digest);
+                    Expect.isFalse(offlineGrant.liveSocketsPermitted(), "offline validated grant has liveSocketsPermitted=false");
+                } catch (IOException e) {
+                    throw new RuntimeException(e);
+                } finally {
+                    deleteTree(temp);
+                }
+            } else {
+                offlineGrant = V1OperationalGrant.forOfflineIoTestOnly(V1OperationalGrant.STAGE_B1_ORIGIN);
             }
+
+            // RealLoopbackSocketFactory refuses both bind and connect on offline grant
+            V1TransportConfig cfg = V1TransportConfig.restrictedSyntheticLabProfile();
+            V1ConsentGate gate = new V1ConsentGate();
+            gate.openApplicationInert();
+            gate.grantProjectConsent(V1ConsentGate.ProjectMode.TEMPORARY_MEMORY, true);
+            V1ConsentGate.ConsentToken tok = gate.authorizeListener(cfg.listenerCopy(), cfg.configFingerprint(), true);
+            Scope scope = new Scope();
+            scope.includeSite(LAB_ORIGIN);
+            V1TransportAdmission admission = new V1TransportAdmission(gate, cfg, scope, new Settings());
+            V1BoundedExchangeStore store = new V1BoundedExchangeStore(cfg.maxHistoryRecords(), cfg.maxHistoryBytes());
+            V1ResourceAccountant accountant = new V1ResourceAccountant(cfg);
+
+            V1RestrictedHttpTransport realTransport = new V1RestrictedHttpTransport(offlineGrant, admission, store, accountant);
+            expectSecurity(() -> realTransport.bindLoopback("127.0.0.1", 48172, cfg),
+                    "RealLoopbackSocketFactory refuses bindLoopback without live operational grant");
+            V1TransportAdmission.AdmissionReceipt receipt = admission.admitOutbound(tok, LAB_ORIGIN, "GET", "/", 64, 0);
+            HttpClient.Result res = realTransport.forward(receipt,
+                    new HttpMessage("GET / HTTP/1.1\r\nHost: 127.0.0.1:48171\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII)),
+                    null);
+            Expect.isFalse(res.ok(), "RealLoopbackSocketFactory refuses connect without live operational grant");
         });
 
         // --- RV-15: Unified receipt-based admission on concrete proxy handler ---

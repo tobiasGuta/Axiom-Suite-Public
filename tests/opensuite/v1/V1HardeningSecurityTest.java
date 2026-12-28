@@ -622,9 +622,12 @@ public final class V1HardeningSecurityTest {
         Harness.test("RV-07 mandatory 64-char executable digest and strict FedoraSecretService invocation boundary", () -> {
             FedoraSecretService.setStrictProvenanceRequired(true);
             try {
-                // Hash a real executable from the test JDK. Only the mock invoker runs.
+                // Use the test shell when launched by test.sh. A bundled JDK is
+                // deliberately outside the allowed paths. Only the mock invoker runs.
                 String launcher = java.io.File.separatorChar == '\\' ? "java.exe" : "java";
-                Path realBin = Path.of(System.getProperty("java.home"), "bin", launcher).toRealPath();
+                String shell = System.getProperty("opensuite.test.shell");
+                Path realBin = (shell == null ? Path.of(System.getProperty("java.home"), "bin", launcher)
+                        : Path.of(shell)).toRealPath();
                 Path symBin = Path.of("/usr/bin/javac");
                 // Missing/blank/malformed digest refused
                 expectSecurity(() -> V1ExecutablePolicy.resolvePinnedExecutable(realBin, null, Set.of(realBin.getParent())),
@@ -644,7 +647,9 @@ public final class V1HardeningSecurityTest {
                 FedoraSecretService unpinned = new FedoraSecretService();
                 SecretBackend.LookupResult unpinnedRes = unpinned.lookup("v1-ca-item");
                 Expect.equal(unpinnedRes.status(), SecretBackend.Status.UNAVAILABLE, "unpinned lookup fails closed in strict mode");
-                Expect.isTrue(unpinnedRes.detail().contains("Unpinned FedoraSecretService"), "unpinned error explains strict mode refusal");
+                boolean supported = !opensuite.core.Os.MAC && !opensuite.core.Os.WINDOWS;
+                Expect.isTrue(unpinnedRes.detail().contains(supported ? "Unpinned FedoraSecretService" : "Linux only"),
+                        "unpinned lookup explains why the service is unavailable");
 
                 // Wrong-digest pinned service never invokes runner
                 AtomicInteger runnerCalls = new AtomicInteger();
@@ -660,6 +665,8 @@ public final class V1HardeningSecurityTest {
 
                 // Exact-digest non-symlink pinned service invokes mock ExecInvoker (no real secret-tool run)
                 String realHash = V1ExecutablePolicy.sha256Hex(realBin);
+                Expect.equal(V1ExecutablePolicy.resolvePinnedExecutable(realBin, realHash, Set.of(realBin.getParent())),
+                        realBin, "real executable accepted with matching digest");
                 FedoraSecretService goodPinned = V1ExecutablePolicy.createPinnedSecretService(
                         realBin, realHash, Set.of(realBin.getParent()),
                         (cmd, stdin, timeout) -> {
@@ -667,6 +674,11 @@ public final class V1HardeningSecurityTest {
                             return new FedoraSecretService.InvokerResult(0, "mock-secret-value\n", "", false);
                         });
                 SecretBackend.LookupResult okRes = goodPinned.lookup("v1-ca-item");
+                if (!supported) {
+                    Expect.equal(okRes.status(), SecretBackend.Status.UNAVAILABLE, "Linux backend unavailable on this OS");
+                    Expect.equal(runnerCalls.get(), 0, "no invocation on an unsupported OS");
+                    return;
+                }
                 Expect.isTrue(okRes.ok(), "exact-digest pinned lookup succeeds with mock ExecInvoker");
                 Expect.equal(okRes.secret(), "mock-secret-value", "mock secret returned");
                 Expect.equal(runnerCalls.get(), 1, "ExecInvoker called once after provenance passed");

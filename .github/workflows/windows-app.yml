@@ -48,7 +48,7 @@ jobs:
 
       - name: Test the app end to end
         shell: pwsh
-        run: tools\smoke-test-windows.ps1
+        run: tools\smoke-test-windows.ps1 dist/opensuite-windows-x64.zip
 
       # Kept even when the test above fails, so the package can be looked at.
       - uses: actions/upload-artifact@v4

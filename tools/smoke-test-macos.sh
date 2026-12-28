@@ -5,18 +5,21 @@
 #
 # It turns on the REST API (loopback, no key) in this user's settings, so it is
 # meant for a throwaway machine such as a CI runner. Usage:
-#   tools/smoke-test-macos.sh [path/to/AxiomSuite.app]
+#   tools/smoke-test-macos.sh [path/to/image.dmg | path/to/AxiomSuite.app]
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP="${1:-$DIR/build/mac/AxiomSuite.app}"
-JAVA="$APP/Contents/runtime/Contents/Home/bin/java"
 WORK="$(mktemp -d)"
 APP_PID=""; TARGET_PID=""
 cleanup() {
     [ -n "$APP_PID" ] && kill -9 "$APP_PID" 2>/dev/null || true
     [ -n "$TARGET_PID" ] && kill "$TARGET_PID" 2>/dev/null || true
+    if [[ -n "$MOUNT" ]]; then
+        hdiutil detach "$MOUNT" || return 1
+    fi
     rm -rf "$WORK"
 }
+MOUNT=""
 trap cleanup EXIT
 report() {
     [ -f "$WORK/target.log" ] && { echo "--- requests the target received"; sort -u "$WORK/target.log" | head -40; }
@@ -24,10 +27,26 @@ report() {
 fail() { echo "FAIL: $*" >&2; report >&2 || true; exit 1; }
 ok() { echo "ok   $*"; }
 
+if [[ "$APP" == *.dmg ]]; then
+    mkdir "$WORK/volume"
+    hdiutil verify "$APP"
+    hdiutil attach -readonly -nobrowse -mountpoint "$WORK/volume" "$APP"
+    MOUNT="$WORK/volume"
+    APP="$WORK/Installed Apps/AxiomSuite.app"
+    ditto "$MOUNT/AxiomSuite.app" "$APP"
+    hdiutil detach "$MOUNT"
+    MOUNT=""
+fi
+JAVA="$APP/Contents/runtime/Contents/Home/bin/java"
 [ -x "$APP/Contents/MacOS/AxiomSuite" ] || fail "no app at $APP"
-codesign --verify --deep --strict "$APP" && ok "signature verifies"
-"$APP/Contents/app/browser/chrome-mac/Chromium.app/Contents/MacOS/Chromium" --version | grep -q Chromium && ok "bundled browser runs"
-"$APP/Contents/app/browser/chromedriver" --version | grep -q ChromeDriver && ok "bundled driver runs"
+codesign --verify --deep --strict "$APP" || fail "invalid app signature"
+for executable in "$APP/Contents/MacOS/AxiomSuite" "$JAVA" "$APP/Contents/app/browser/chromedriver" \
+        "$APP/Contents/app/browser/chrome-mac/Chromium.app/Contents/MacOS/Chromium"; do
+    lipo "$executable" -verify_arch "$(uname -m)" || fail "wrong architecture for $executable"
+done
+ok "signature verifies and binaries support $(uname -m)"
+"$APP/Contents/app/browser/chrome-mac/Chromium.app/Contents/MacOS/Chromium" --version | grep -q Chromium || fail "bundled browser version"
+"$APP/Contents/app/browser/chromedriver" --version | grep -q ChromeDriver || fail "bundled driver version"
 
 # A target with a reflected parameter and a link only JavaScript creates.
 cat > "$WORK/target.py" <<'EOF'

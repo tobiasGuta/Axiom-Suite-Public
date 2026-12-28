@@ -20,16 +20,16 @@ Use synthetic examples in tests and screenshots. For sensitive reports, read
    ./run.sh --no-splash
    ```
 
-3. Run all mandatory verification gates before considering a change complete:
+3. Run the checks for your platform. Use Linux for the full lab suite and the V1 compile gate. See the [verification guide](docs/docs/verify.md#what-runs-on-each-platform) for prerequisites.
 
    ```sh
    # Verify lib/ dependency pins
-   sha256sum -c v1/lib-pins.sha256
+   bash tools/verify-libraries.sh
 
-   # Run all 4 test phases (RunTests, Canonical UI/HexView, V1 Hardened/Seal, Stage B1/B2 Python)
+   # Run the desktop suite and supported offline checks
    ./test.sh
 
-   # Verify closed-world V1 compilation boundary (clean up temp dir afterward)
+   # Linux only. Verify the closed-world V1 compilation boundary.
    V1_OUT="$(mktemp -d /tmp/v1-compile-XXXXXX)" && ./v1/v1-compile.sh "$V1_OUT" && rm -rf "$V1_OUT"
    ```
 

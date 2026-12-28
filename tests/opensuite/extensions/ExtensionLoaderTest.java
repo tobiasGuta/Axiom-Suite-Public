@@ -50,12 +50,13 @@ public final class ExtensionLoaderTest {
     private static final HttpService SVC = new HttpService("example.com", 443, true);
     private static final String REQUEST = "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n";
 
-    /** Waits short enough that a hang costs a test a fraction of a second. */
+    // Loading includes opening the JAR and defining classes on the worker.
+    private static final Duration LOAD_LIMIT = Duration.ofSeconds(2);
     private static final ExtensionLoader.Timeouts SHORT = new ExtensionLoader.Timeouts(
-            Duration.ofMillis(300), Duration.ofMillis(300), Duration.ofMillis(300), Duration.ofMillis(300), Duration.ofMillis(300), Duration.ofMillis(300));
+            LOAD_LIMIT, Duration.ofMillis(300), Duration.ofMillis(300), Duration.ofMillis(300), Duration.ofMillis(300), Duration.ofMillis(300));
     /** The same, with the watchdog far away: for the cases that must not be paused while they run. */
     private static final ExtensionLoader.Timeouts PATIENT = new ExtensionLoader.Timeouts(
-            Duration.ofMillis(300), Duration.ofMillis(300), Duration.ofMillis(300), Duration.ofMillis(300), Duration.ofSeconds(60), Duration.ofMillis(300));
+            LOAD_LIMIT, Duration.ofMillis(300), Duration.ofMillis(300), Duration.ofMillis(300), Duration.ofSeconds(60), Duration.ofMillis(300));
 
     /** Stands in for the window, as SuiteFrame does: it enters a tool in the context as it puts it up and takes it out as it takes it down, and it checks it is only ever asked on the event thread. */
     private static final class RecordingHost implements ToolHost {
@@ -429,7 +430,7 @@ public final class ExtensionLoaderTest {
             Expect.isFalse(hung.loaded, "not running");
             Expect.isTrue(rig.host.added.isEmpty(), "nothing was given to the shell");
             Expect.isTrue(rig.ctx.tools().isEmpty(), "nothing was registered");
-            Expect.isTrue(hung.errors.toString().contains("init() did not finish in 300 ms"), "its Errors say why");
+            Expect.isTrue(hung.errors.toString().contains("init() did not finish in " + ExtensionLoader.duration(LOAD_LIMIT)), "its Errors say why");
             Expect.isNull(hung.thread, "its thread was interrupted and ended");
             Expect.isTrue(hung.loaderClosed, "and its loader was closed");
             // The suite still comes up.

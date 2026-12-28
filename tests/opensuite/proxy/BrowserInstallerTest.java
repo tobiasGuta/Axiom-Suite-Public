@@ -142,8 +142,12 @@ public final class BrowserInstallerTest {
             if (!opensuite.core.Os.WINDOWS) Expect.isFalse(Files.isExecutable(out.resolve("app/data.pak")), "data is left as data");
             Path bad = unchecked(() -> zip(dir, "bad.zip", "../escaped", "x".getBytes()));
             Expect.isTrue(failure(() -> BrowserInstaller.unzip(bad, dir.resolve("out2"), () -> false)) != null, "a path outside is refused");
+            Expect.isFalse(Files.exists(dir.resolve("out2")), "invalid archive leaves no output");
             Expect.isFalse(Files.exists(dir.resolve("escaped")), "and nothing was written there");
             Expect.isTrue(failure(() -> BrowserInstaller.unzip(good, dir.resolve("out3"), () -> true)) != null, "cancelling stops it");
+            Expect.isFalse(Files.exists(dir.resolve("out3")), "cancelled extraction leaves no output");
+            Expect.isTrue(failure(() -> BrowserInstaller.unzip(bad, out, () -> false)) != null, "existing output refused");
+            Expect.isTrue(Files.exists(out.resolve("app/chrome")), "prior extraction untouched");
         });
 
         if (opensuite.core.Os.MAC) Harness.test("a macOS app bundle keeps its links and modes", () -> {

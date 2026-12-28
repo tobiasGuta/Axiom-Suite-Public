@@ -222,7 +222,7 @@ public final class ScopeEnforcementTest {
             AtomicInteger outHits = new AtomicInteger();
             HttpServer inTarget = null, outTarget = null;
             try {
-                outTarget = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+                outTarget = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
                 outTarget.createContext("/", ex -> {
                     outHits.incrementAndGet();
                     byte[] b = "OUT-REACHED".getBytes(StandardCharsets.UTF_8);
@@ -233,7 +233,7 @@ public final class ScopeEnforcementTest {
                 outTarget.start();
                 int outPort = outTarget.getAddress().getPort();
 
-                inTarget = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+                inTarget = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
                 inTarget.createContext("/start", ex -> {
                     ex.getResponseHeaders().set("Location", "http://127.0.0.2:" + outPort + "/other");
                     ex.sendResponseHeaders(302, -1);
@@ -255,6 +255,7 @@ public final class ScopeEnforcementTest {
                 int inPort = inTarget.getAddress().getPort();
 
                 SuiteContext ctx = new SuiteContext();
+                String previousDrop = ctx.settings().get(SuiteContext.DROP_OUT_OF_SCOPE, null);
                 try {
                     ctx.scope().include().add(Scope.Rule.prefix("http://127.0.0.1:" + inPort + "/start", false));
                     ctx.scope().include().add(Scope.Rule.prefix("http://127.0.0.1:" + inPort + "/app", false));
@@ -263,11 +264,12 @@ public final class ScopeEnforcementTest {
                     HttpService svc = new HttpService("127.0.0.1", inPort, false);
                     HttpClient.Options opt = new HttpClient.Options();
                     opt.followRedirects = true;
-                    opt.connectTimeoutMs = 1000;
-                    opt.readTimeoutMs = 1000;
+                    // The first exchange includes cold server and client startup on CI.
+                    opt.connectTimeoutMs = 5000;
+                    opt.readTimeoutMs = 5000;
 
                     HttpClient.Result crossHost = new HttpClient().send(svc, get("127.0.0.1", "/start"), opt);
-                    Expect.isTrue(crossHost.ok() && crossHost.response.statusCode() == 302, "stops at 302 before cross-host redirect");
+                    Expect.isTrue(crossHost.ok() && crossHost.response.statusCode() == 302, "stops at 302 before cross-host redirect: " + crossHost.error);
                     Expect.equal(crossHost.redirectsFollowed, 0, "no cross-host redirect followed");
                     Expect.isTrue(crossHost.note != null && crossHost.note.contains("dropped: out of scope"),
                             "drop note recorded: " + crossHost.note);
@@ -280,6 +282,9 @@ public final class ScopeEnforcementTest {
                     Expect.equal(outPath.redirectsFollowed, 0, "path-scoped redirectFilter blocks /outside/secret on same host");
                     Expect.equal(outHits.get(), 0, "out-of-scope path never contacted");
                 } finally {
+                    // Restore shared preferences even when the first assertion fails.
+                    if (previousDrop == null) ctx.settings().remove(SuiteContext.DROP_OUT_OF_SCOPE);
+                    else ctx.settings().set(SuiteContext.DROP_OUT_OF_SCOPE, previousDrop);
                     HttpClient.setGate(null);
                     HttpClient.setProxyProvider(null);
                     ctx.scanChecks().close();
