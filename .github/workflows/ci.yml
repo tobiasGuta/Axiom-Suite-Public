@@ -55,6 +55,14 @@ jobs:
             cmp "dist/notice-check/META-INF/$notice" "$notice" || exit 1
           done
 
+      # The Linux offline display preflight checks Mesa's EGL vendor manifest.
+      - name: Install Mesa EGL for the offline display tests
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl-mesa0
+          test -f /usr/share/glvnd/egl_vendor.d/50_mesa.json
+
       # A handful of suites build Swing components, which need a display even
       # headless, so the runner's bundled Xvfb stands one in. Without it those
       # cases throw HeadlessException and the job is red though the code is fine.
