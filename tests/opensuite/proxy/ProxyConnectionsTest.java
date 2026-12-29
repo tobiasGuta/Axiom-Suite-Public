@@ -1,5 +1,6 @@
 package opensuite.proxy;
 
+import opensuite.core.NetworkConfig;
 import opensuite.core.SuiteContext;
 import opensuite.testkit.Expect;
 import opensuite.testkit.Harness;
@@ -29,10 +30,62 @@ public final class ProxyConnectionsTest {
     public void run() {
         Harness.suite("proxy connections");
 
+        Harness.test("proxy refuses its resolved listeners in both request forms and remains usable", () -> {
+            try { listenerGuard(); }
+            catch (Exception e) { throw new RuntimeException(e); }
+        });
+
         Harness.test("hundreds of idle connections do not keep a new request waiting", () -> {
             try { idle(); }
             catch (Exception e) { throw new RuntimeException(e); }
         });
+    }
+
+    private static String get(int port, String target, String host) throws Exception {
+        try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), port)) {
+            socket.setSoTimeout(3000);
+            socket.getOutputStream().write(("GET " + target + " HTTP/1.1\r\nHost: " + host
+                    + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
+            return new String(socket.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+        }
+    }
+
+    private static void listenerGuard() throws Exception {
+        Path caDir = Files.createTempDirectory("opensuite-guard-ca");
+        caDir.toFile().deleteOnExit();
+        caDir.resolve("ca.p12").toFile().deleteOnExit();
+        SuiteContext ctx = new SuiteContext();
+        ProxyServer server = new ProxyServer(ctx, caDir);
+        ProxyListener listener = server.listeners().get(0);
+        try (var entry = server.openProfileEndpoint("entry", "")) {
+            // Both destination listeners serve only the local page, so even a
+            // regression cannot turn this fixture into a forwarding loop.
+            listener.redirectHost = "axiom";
+            try (ServerSocket probe = new ServerSocket(0, 1, InetAddress.getByName(listener.bindHost()))) {
+                listener.port = probe.getLocalPort();
+            }
+            Expect.isTrue(server.start(listener), "started destination listener");
+            try (var profile = server.openProfileEndpoint("destination", "")) {
+                ctx.settings().set(NetworkConfig.DNS_OVERRIDES, "true\talias.test\t127.0.0.1\n"
+                        + "true\tprofile.test\t" + InetAddress.getLoopbackAddress().getHostAddress());
+                for (String host : List.of("alias.test:" + listener.port, "profile.test:" + profile.port())) {
+                    for (String target : List.of("/", "http://" + host + "/")) {
+                        String reply = get(entry.port(), target, host);
+                        Expect.isTrue(reply.startsWith("HTTP/1.1 502") && reply.contains("local proxy listener"),
+                                "blocked before forwarding " + host + " " + reply.lines().findFirst().orElse(""));
+                    }
+                }
+                // An absolute target chooses the entry listener itself. Keep the
+                // forwarded Host local so even an unguarded second hop terminates.
+                String self = get(entry.port(), "http://profile.test:" + entry.port() + "/", "axiom");
+                Expect.isTrue(self.startsWith("HTTP/1.1 502") && self.contains("local proxy listener"),
+                        "blocked the incoming listener itself");
+                Expect.isTrue(get(entry.port(), "/", "axiom").startsWith("HTTP/1.1 200"), "local page still works");
+            }
+        } finally {
+            server.stopAll();
+            ctx.settings().remove(NetworkConfig.DNS_OVERRIDES);
+        }
     }
 
     private static void idle() throws Exception {

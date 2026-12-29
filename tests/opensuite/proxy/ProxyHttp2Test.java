@@ -150,6 +150,21 @@ public final class ProxyHttp2Test {
             final TestHttpsOrigin liveH1Origin = h1OnlyOrigin;
             final int liveProxyPort = proxyPort;
 
+            check("HTTP/2 rejects a profile listener before upstream TLS", () -> {
+                try (var profile = liveProxy.openProfileEndpoint("h2-destination", "");
+                     var client = java.net.http.HttpClient.newBuilder().sslContext(trustingProxyCa)
+                             .proxy(ProxySelector.of(new InetSocketAddress("127.0.0.1", liveProxyPort))).build()) {
+                    var target = new URI("https", null, InetAddress.getLoopbackAddress().getHostAddress(),
+                            profile.port(), "/", null, null);
+                    var request = HttpRequest.newBuilder(target)
+                            .timeout(Duration.ofSeconds(5)).GET().build();
+                    var response = client.send(request, HttpResponse.BodyHandlers.ofString());
+                    Expect.equal(response.version(), java.net.http.HttpClient.Version.HTTP_2, "HTTP/2 to proxy");
+                    Expect.equal(response.statusCode(), 502, "listener refused");
+                    Expect.isTrue(response.body().contains("local proxy listener"), "refused before TLS");
+                }
+            });
+
             // 1. TLS ALPN h2 negotiation via JDK HttpClient (HTTP/2 origin + HTTP/1.1-only origin)
             check("TLS ALPN h2 negotiates end-to-end with HTTP/2 origin and translates cleanly to HTTP/1.1 origin", () -> {
                 java.net.http.HttpClient jdkClient = java.net.http.HttpClient.newBuilder()

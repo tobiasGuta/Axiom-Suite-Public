@@ -111,7 +111,7 @@ printf 'AX-V1-TRANSPORT-01 closed-world runtime output\n' > "$OUT_DIR/.ax-v1-run
   v1/src/opensuite/core/{Debug,ExtensionHooks,Scope,SettingsListeners}.java \
   src/opensuite/session/{Cookie,CookieJar}.java \
   src/opensuite/engine/{FedoraSecretService,SecretBackend}.java \
-  src/opensuite/proxy/{CertificateAuthority,ProxyListener}.java \
+  v1/src/opensuite/proxy/NativeCaSecrets.java src/opensuite/proxy/{CertificateAuthority,ProxyListener}.java \
   src/opensuite/ui/api/*.java \
   src/opensuite/ui/{Advisory,AppIcon,Coalescer,ContentsTableModel,Convert,CurrentLine,DashboardView,EditorKeys,EditorPair,EmptyState,FileChooser,FilterSettingsDialog,Glyphs,GutterMenuItem,HexView,HistoryMenu,HttpClipboard,HttpEditor,HttpRecordTableModel,LayoutIcons,LineGutter,NumberSorter,OptionsPage,OutOfScopeBanner,PrettyPrint,PreviewPreferences,ProxyHistoryView,ProxyView,RepeaterTabView,RepeaterView,RowSelection,RowTree,ScalePreference,Sections,SettingsWindow,SideDock,SidePanel,SiteIcons,SiteTreeData,SmallSwitch,SplitButton,TabStrip,TableColumnMenu,TargetSiteMapView,TargetView,Theme,ThemeManager,ThemeProfile,TitleBar,ToolIcons,Ui,Untrusted,VerticalTab,WindowSnap,WorkbenchShell,WorkbenchView,WorkspaceLayout}.java \
   src/opensuite/ui/theme/*.java \

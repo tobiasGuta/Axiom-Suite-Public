@@ -2495,11 +2495,23 @@ Build label: sample
 
 <p><code class="language-plaintext highlighter-rouge">./run.sh --inert</code> suppresses listener startup. It does not disable every network-capable feature, prevent an extension from running code or replace the project trust choice. Check the listener list before routing a client. A loopback listener can still be reached by other local processes.</p>
 
+<h2 id="guide-security-local-rest-api">Local REST API</h2>
+
+<p>Use the address and port configured for the REST listener. The service expects one matching <code class="language-plaintext highlighter-rouge">Host</code> header and rejects requests with an <code class="language-plaintext highlighter-rouge">Origin</code> header, even when an API key is configured. A client that used a different hostname for the same address may now receive HTTP 403.</p>
+
+<p>Keep the listener on loopback and use an API key. Other local processes can send requests without an <code class="language-plaintext highlighter-rouge">Origin</code> header.</p>
+
 <h2 id="guide-security-the-local-certificate">The local certificate</h2>
 
 <p>When Proxy handles HTTPS, the test client needs to recognise the certificate authority used for that session. With the test client already routed through Proxy, the local pages <code class="language-plaintext highlighter-rouge">http://axiom/cert/der</code> and <code class="language-plaintext highlighter-rouge">http://axiom/cert/pem</code> provide the public certificate. The <code class="language-plaintext highlighter-rouge">opensuite</code> hostname remains an alias. Check that you reached the local proxy and verify the certificate identity before trusting it. Limit trust to the test profile. Remove it when finished.</p>
 
-<p>On systems with an available Secret Service backend the application can protect a persistent store at <code class="language-plaintext highlighter-rouge">~/.opensuite/ca/ca-v1.p12</code>. When custody is unavailable it can fall back to a session CA. An existing protected store can remain on disk even when the active certificate is temporary. Older installations also have a legacy migration path. Check the current status before assuming last session’s certificate still applies.</p>
+<p>Axiom saves the certificate and signing key in <code class="language-plaintext highlighter-rouge">~/.opensuite/ca/ca-v1.p12</code>. The operating system stores the random password separately. Linux uses Secret Service through <code class="language-plaintext highlighter-rouge">secret-tool</code>, macOS uses Keychain and Windows uses Credential Manager. The Windows and macOS integrations require a 64-bit runtime with native access available.</p>
+
+<p>Check <strong>CA custody</strong> under <strong>Proxy listeners</strong> and compare the fingerprint with the one you trusted. If the saved CA cannot be opened, Axiom uses a temporary CA for this session and records the reason in <strong>Event log</strong>. Close other copies of Axiom, unlock the credential store and restart. Leave the saved file and credential in place. A missing password cannot be recovered from the certificate.</p>
+
+<p><strong>Rotate CA certificate</strong> creates a new signing key. For an existing store, rotation and import require its password and keep it unchanged so the file can be replaced atomically. If the password is permanently lost, preserve a private backup and set up a fresh installation. Remove the old certificate from the test profile before trusting a replacement.</p>
+
+<p>Older installations may have a <code class="language-plaintext highlighter-rouge">ca.p12</code> file protected by a fixed password. Axiom migrates the key and verifies that the new store reopens before removing the old file. If migration fails, the old file stays in place. Keep it private and check the event log before retrying.</p>
 
 <p>Keep private keys and the keystore out of tickets, project exchanges and shared archives. A public certificate and a private signing key serve very different purposes.</p>
 
@@ -2750,9 +2762,9 @@ Build label: sample
 
 <h2 id="guide-install-run-the-standalone-jar">Run the standalone JAR</h2>
 
-<p>Install JDK 25 and download <code class="language-plaintext highlighter-rouge">axiom-suite-v1.0.0-beta.2.jar</code> and <code class="language-plaintext highlighter-rouge">SHA256SUMS</code> from the <a href="https://github.com/tobiasGuta/Axiom-Suite-Public/releases/tag/v1.0.0-beta.2">beta.2 release</a>. Check the JAR against its SHA-256 entry. From the download folder, run the same command on Windows, macOS or Linux.</p>
+<p>Install JDK 25 and download <code class="language-plaintext highlighter-rouge">axiom-suite-v1.0.0-beta.3.jar</code> and <code class="language-plaintext highlighter-rouge">SHA256SUMS</code> from the <a href="https://github.com/tobiasGuta/Axiom-Suite-Public/releases/tag/v1.0.0-beta.3">beta.3 release</a>. Check the JAR against its SHA-256 entry. From the download folder, run the same command on Windows, macOS or Linux.</p>
 
-<div class="language-sh highlighter-rouge"><div class="highlight"><pre class="highlight"><code>java <span class="nt">-jar</span> axiom-suite-v1.0.0-beta.2.jar <span class="nt">--inert</span>
+<div class="language-sh highlighter-rouge"><div class="highlight"><pre class="highlight"><code>java <span class="nt">-jar</span> axiom-suite-v1.0.0-beta.3.jar <span class="nt">--inert</span>
 </code></pre></div></div>
 
 <p>This keeps automatic proxy listeners off at startup. Omit <code class="language-plaintext highlighter-rouge">--inert</code> to use your saved listener settings.</p>
@@ -2761,7 +2773,7 @@ Build label: sample
 
 <p>The source build commands use Bash from the repository root. You need a graphical desktop and a full <strong>JDK 25</strong> with <code class="language-plaintext highlighter-rouge">java</code> and <code class="language-plaintext highlighter-rouge">javac</code>. The desktop build verifies the contents of the lib directory against the pinned checksums. Keep additional archives outside that directory. Install sha256sum or shasum for this check. The scripts prefer an existing portable JDK in <code class="language-plaintext highlighter-rouge">jdk/</code>. Otherwise they use the programs on your path. Python 3 is used by the test and documentation tools.</p>
 
-<p>For the release sources, unpack <code class="language-plaintext highlighter-rouge">axiom-source.tar.gz</code> and enter the <code class="language-plaintext highlighter-rouge">axiom</code> folder. For a Git checkout, run <code class="language-plaintext highlighter-rouge">git clone https://github.com/tobiasGuta/Axiom-Suite-Public.git</code> and enter <code class="language-plaintext highlighter-rouge">Axiom-Suite-Public</code>. Use <code class="language-plaintext highlighter-rouge">git checkout v1.0.0-beta.2</code> for this release.</p>
+<p>For the release sources, unpack <code class="language-plaintext highlighter-rouge">axiom-source.tar.gz</code> and enter the <code class="language-plaintext highlighter-rouge">axiom</code> folder. For a Git checkout, run <code class="language-plaintext highlighter-rouge">git clone https://github.com/tobiasGuta/Axiom-Suite-Public.git</code> and enter <code class="language-plaintext highlighter-rouge">Axiom-Suite-Public</code>. Use <code class="language-plaintext highlighter-rouge">git checkout v1.0.0-beta.3</code> for this release.</p>
 
 <div class="language-sh highlighter-rouge"><div class="highlight"><pre class="highlight"><code>java <span class="nt">-version</span>
 javac <span class="nt">-version</span>
@@ -2773,6 +2785,10 @@ javac <span class="nt">-version</span>
 <p>Expect four successful library checks and a new <code class="language-plaintext highlighter-rouge">dist/opensuite.jar</code>. On systems with <code class="language-plaintext highlighter-rouge">shasum</code> instead of <code class="language-plaintext highlighter-rouge">sha256sum</code>, use <code class="language-plaintext highlighter-rouge">shasum -a 256 -c v1/lib-pins.sha256</code>. If a check fails, stop and verify the checkout. The desktop build packages the dependencies and JSON resources. The passive audit requires no external scanner installation.</p>
 
 <p>For a Linux menu entry, run <code class="language-plaintext highlighter-rouge">./install-desktop.sh</code> after building. The user install uses <code class="language-plaintext highlighter-rouge">~/.local/share</code> and points to this checkout’s launcher. The optional <code class="language-plaintext highlighter-rouge">--system</code> variant installs under the system data directory and needs appropriate permissions.</p>
+
+<h2 id="guide-install-keeping-the-same-proxy-certificate">Keeping the same proxy certificate</h2>
+
+<p>For an external browser, check <strong>CA custody</strong> under <strong>Proxy listeners</strong> before installing the certificate. Use the same OS account and data directory on each launch. Linux needs an unlocked Secret Service and <code class="language-plaintext highlighter-rouge">/usr/bin/secret-tool</code>. The 64-bit desktop uses Keychain on macOS and Credential Manager on Windows. If the status says <strong>session CA</strong>, the certificate is temporary. See <a href="#guide-security">Security and trust</a> before changing browser trust.</p>
 
 <h2 id="guide-install-launch-options">Launch options</h2>
 
@@ -2853,7 +2869,7 @@ javac <span class="nt">-version</span>
     </tr>
     <tr>
       <td>HTTPS stopped working after restart</td>
-      <td>Check which CA is active and whether Secret Service was available. A temporary CA can change between sessions.</td>
+      <td>Check the active CA fingerprint and the event log. Close other Axiom instances, unlock the OS credential store and restart.</td>
     </tr>
   </tbody>
 </table>

@@ -172,8 +172,8 @@ public final class V1CertificateCustody {
     }
 
     /**
-     * Atomically replaces the custody-managed CA store and its {@link SecretBackend}
-     * secret with {@code pair} under exclusive file lock, disposing any prior active authority.
+     * Rotate the signing key without replacing the independent, random store password.
+     * A crash on either side of the atomic file swap leaves a matching credential.
      */
     public CertificateAuthority replaceExplicitly(
             V1ConsentGate gate,
@@ -182,6 +182,9 @@ public final class V1CertificateCustody {
         Objects.requireNonNull(gate, "gate");
         Objects.requireNonNull(pair, "pair");
         gate.requireToken(token, V1ConsentGate.State.PROJECT_CONSENTED);
+        if (Files.notExists(storePath, LinkOption.NOFOLLOW_LINKS)) {
+            return importExplicitly(gate, token, pair);
+        }
         CertificateAuthority replaced;
         boolean needRegister;
         synchronized (custodyLock) {
@@ -210,49 +213,27 @@ public final class V1CertificateCustody {
             }
 
             try (FileLockHolder ignored = acquireLock()) {
-                boolean hadExistingStore = Files.exists(storePath, LinkOption.NOFOLLOW_LINKS);
-                char[] prevSecret = null;
-                if (hadExistingStore) {
-                    SecretBackend.LookupResult prevLookup = secretBackend.lookup(secretItemId);
-                    if (prevLookup.ok()) {
-                        prevSecret = prevLookup.secret().toCharArray();
-                    }
+                if (status() != StoreStatus.PRESENT) {
+                    throw new CustodyException(SecretBackend.Status.ERROR, "CA store unavailable for replacement.");
                 }
-                char[] secret = generateRandomSecret();
-                boolean secretStored = false;
+                char[] secret = existingSecret();
+                CertificateAuthority candidate = null;
                 try {
-                    SecretBackend.StoreResult stored = secretBackend.store(
-                            secretItemId, "Axiom Suite V1 CA", "axiom-v1-ca", new String(secret));
-                    if (!stored.ok()) {
-                        throw new CustodyException(stored.status(),
-                                sanitizeMessage("Could not store V1 CA custody secret: " + stored.detail(), secret));
-                    }
-                    secretStored = true;
+                    candidate = CertificateAuthority.fromCustody(storePath, pair, leafValidityDays, allowedMintHosts);
+                    gate.requireToken(token, V1ConsentGate.State.PROJECT_CONSENTED);
                     CertificateAuthority.saveProtectedStore(storePath, pair, secret);
-                    CertificateAuthority ca = CertificateAuthority.fromCustody(
-                            storePath, pair, leafValidityDays, allowedMintHosts);
-                    try {
-                        gate.requireToken(token, V1ConsentGate.State.PROJECT_CONSENTED);
-                    } catch (SecurityException concurrentClose) {
-                        ca.dispose();
-                        throw concurrentClose;
-                    }
                     disposeActiveAuthority();
-                    this.activeAuthority = ca;
-                    replaced = ca;
+                    this.activeAuthority = candidate;
+                    replaced = candidate;
                     needRegister = registeredGateIds.add(gate.gateId());
-                } catch (CustodyException ce) {
-                    throw ce;
                 } catch (SecurityException se) {
-                    rollbackReplacementSecret(secretStored, hadExistingStore, prevSecret);
                     throw se;
                 } catch (Exception e) {
-                    rollbackReplacementSecret(secretStored, hadExistingStore, prevSecret);
                     throw new CustodyException(SecretBackend.Status.ERROR,
                             sanitizeMessage("Failed to replace V1 CA store: " + e.getMessage(), secret));
                 } finally {
+                    if (candidate != null && activeAuthority != candidate) candidate.dispose();
                     Arrays.fill(secret, '\0');
-                    if (prevSecret != null) Arrays.fill(prevSecret, '\0');
                 }
             }
         }
@@ -292,13 +273,13 @@ public final class V1CertificateCustody {
             } else {
                 PrivateFiles.ensureDirectory(caDir);
             }
-            if (Files.exists(storePath, LinkOption.NOFOLLOW_LINKS)) {
+            if (!Files.notExists(storePath, LinkOption.NOFOLLOW_LINKS)) {
                 throw new CustodyException(SecretBackend.Status.ERROR,
                         "CA store already exists; refusing silent regeneration or overwrite.");
             }
 
             try (FileLockHolder ignored = acquireLock()) {
-                if (Files.exists(storePath, LinkOption.NOFOLLOW_LINKS)) {
+                if (!Files.notExists(storePath, LinkOption.NOFOLLOW_LINKS)) {
                     throw new CustodyException(SecretBackend.Status.ERROR,
                             "CA store already exists; refusing silent regeneration or overwrite.");
                 }
@@ -365,15 +346,20 @@ public final class V1CertificateCustody {
         }
     }
 
-    private void rollbackReplacementSecret(boolean secretStored, boolean hadExistingStore, char[] prevSecret) {
-        if (!secretStored) return;
+    private char[] existingSecret() throws CustodyException {
+        SecretBackend.LookupResult result;
         try {
-            if (prevSecret != null) {
-                secretBackend.store(secretItemId, "Axiom Suite V1 CA", "axiom-v1-ca", new String(prevSecret));
-            } else if (!hadExistingStore) {
-                secretBackend.delete(secretItemId);
-            }
-        } catch (RuntimeException ignored) {}
+            result = secretBackend.lookup(secretItemId);
+        } catch (RuntimeException failure) {
+            throw new CustodyException(SecretBackend.Status.ERROR, "CA credential lookup failed.");
+        }
+        if (result == null || result.status() == null || (result.status() == SecretBackend.Status.OK && !result.ok())) {
+            throw new CustodyException(SecretBackend.Status.ERROR, "Invalid CA credential response.");
+        }
+        if (!result.ok()) {
+            throw new CustodyException(result.status(), "Unable to retrieve the CA credential (" + result.status() + ").");
+        }
+        return result.secret().toCharArray();
     }
 
     private String rollbackCreationFilesAndSecret(boolean secretStored) {
@@ -421,12 +407,7 @@ public final class V1CertificateCustody {
             }
 
             try (FileLockHolder ignored = acquireLock()) {
-                SecretBackend.LookupResult lookup = secretBackend.lookup(secretItemId);
-                if (!lookup.ok()) {
-                    throw new CustodyException(lookup.status(),
-                            "Unable to retrieve CA custody secret (" + lookup.status() + "): " + lookup.detail());
-                }
-                char[] secret = lookup.secret().toCharArray();
+                char[] secret = existingSecret();
                 try {
                     CertificateAuthority.Pair pair = CertificateAuthority.loadProtectedStore(storePath, secret);
                     CertificateAuthority ca = CertificateAuthority.fromCustody(
@@ -634,12 +615,17 @@ public final class V1CertificateCustody {
                 throw new CustodyException(SecretBackend.Status.ERROR, "Refusing symlinked CA custody lock file.");
             }
             FileChannel ch = PrivateFiles.openForWrite(lockPath, StandardOpenOption.CREATE);
-            FileLock lock = ch.tryLock();
-            if (lock == null) {
+            try {
+                FileLock lock = ch.tryLock();
+                if (lock != null) return new FileLockHolder(ch, lock);
+            } catch (java.nio.channels.OverlappingFileLockException busy) {
+                // Another authority in this JVM holds the lock.
+            } catch (IOException | RuntimeException failure) {
                 ch.close();
-                throw new CustodyException(SecretBackend.Status.ERROR, "Concurrent V1 CA custody operation already in progress.");
+                throw failure;
             }
-            return new FileLockHolder(ch, lock);
+            ch.close();
+            throw new CustodyException(SecretBackend.Status.LOCKED, "Concurrent V1 CA custody operation already in progress.");
         } catch (CustodyException ce) {
             throw ce;
         } catch (IOException e) {

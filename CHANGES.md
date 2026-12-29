@@ -1,9 +1,17 @@
 # Changes from Open Suite
 
-**Modified 2026-12-28 by @tobiasGuta.** Axiom Suite V1 is an independent
+**Modified 2026-12-29 by @tobiasGuta.** Axiom Suite V1 is an independent
 modification of [Open Suite](https://github.com/open-web-security/open-suite)
 by open-web-security and its [contributors](CONTRIBUTORS.md). The combined
 work is distributed under the [GNU AGPL v3.0](LICENSE), without warranty.
+
+## v1.0.0-beta.3, 2026-12-29
+
+- Proxy refuses connections back to its own listeners. This prevents a request from repeatedly forwarding itself.
+- The local REST API checks the listener address and port and rejects requests with an `Origin` header. Existing clients should use the exact configured address.
+- When a saved proxy CA cannot be opened, Axiom keeps the file and its credential in place. Check the event log for the reason and restart after restoring access.
+- Windows Credential Manager and macOS Keychain now store the password for the local CA. On Linux, Axiom continues to use Secret Service.
+- CA rotation replaces the signing key without changing the password for an existing protected store. Axiom verifies a migrated legacy CA before removing the old file.
 
 ## v1.0.0-beta.2, 2026-12-28
 

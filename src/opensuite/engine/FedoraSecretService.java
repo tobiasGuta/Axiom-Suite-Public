@@ -80,6 +80,8 @@ public final class FedoraSecretService implements SecretBackend {
     private final boolean supportedPlatform;
     private final ProvenanceCheck provenanceCheck;
 
+    @Override public String displayName() { return "Secret Service"; }
+
     public FedoraSecretService() {
         this(DEFAULT_TOOL, FedoraSecretService::exec, !Os.MAC && !Os.WINDOWS, null);
     }

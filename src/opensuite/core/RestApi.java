@@ -27,7 +27,8 @@ import java.util.regex.Pattern;
  * Paths are {@code /v0.1/...}, or {@code /<api key>/v0.1/...} when keys are
  * required. The service only ever listens on the address in the service URL,
  * which is the loopback address unless changed, and it has no access beyond
- * what the endpoints below give.
+ * what the endpoints below give. Clients must send the configured Host and
+ * listening port, without an Origin header, in both authentication modes.
  *
  * <pre>
  * GET  /v0.1/                                   this list of endpoints
@@ -78,10 +79,13 @@ public final class RestApi {
         try {
             URI u = URI.create(url.trim());
             int port = u.getPort() < 0 ? 1337 : u.getPort();
-            ServerSocket s = new ServerSocket(port, 50, InetAddress.getByName(u.getHost() == null ? "127.0.0.1" : u.getHost()));
+            String host = u.getHost() == null ? "127.0.0.1" : u.getHost();
+            ServerSocket s = new ServerSocket(port, 50, InetAddress.getByName(host));
             server = s;
             boundTo = url;
-            Thread t = new Thread(() -> accept(s), "rest-api");
+            // A wildcard is a bind instruction, not an authority to advertise.
+            String authorityHost = s.getInetAddress().isAnyLocalAddress() ? null : host;
+            Thread t = new Thread(() -> accept(s, authorityHost), "rest-api");
             t.setDaemon(true);
             t.start();
             ctx.alert("rest api", "listening on " + url);
@@ -94,11 +98,11 @@ public final class RestApi {
     /** The port the service is listening on, or -1; a service URL with port 0 gets one from the system. */
     public int port() { ServerSocket s = server; return s == null ? -1 : s.getLocalPort(); }
 
-    private void accept(ServerSocket s) {
+    private void accept(ServerSocket s, String host) {
         while (!s.isClosed()) {
             try {
                 Socket c = s.accept();
-                Thread t = new Thread(() -> serve(c), "rest-api-request");
+                Thread t = new Thread(() -> serve(c, host), "rest-api-request");
                 t.setDaemon(true);
                 t.start();
             } catch (IOException e) {
@@ -107,7 +111,36 @@ public final class RestApi {
         }
     }
 
-    private void serve(Socket c) {
+    // Use the authority of this listener, even if the settings change while a
+    // request is in flight. Never resolve a client-supplied name to validate it.
+    private static String[] checkAuthority(HttpMessage req, String host, Socket socket) {
+        List<String> hosts = req.headers("Host");
+        if (hosts.size() != 1 || hosts.get(0).isEmpty()) {
+            return error("400 Bad Request", "Expected one Host header.");
+        }
+        if (req.hasHeader("Origin")) {
+            return error("403 Forbidden", "Browser origins are not accepted by the REST API.");
+        }
+        String value = hosts.get(0);
+        int port = socket.getLocalPort();
+        String suffix = ":" + port;
+        if (value.endsWith(suffix)) value = value.substring(0, value.length() - suffix.length());
+        else if (port != 80) return error("403 Forbidden", "Incorrect REST service port.");
+        if (host != null && value.equalsIgnoreCase(host)) return null;
+        // For wildcard binds accept only the address the request reached.
+        // Allow equivalent spellings of a configured IPv6 literal.
+        InetAddress local = socket.getLocalAddress();
+        if (host == null && !value.contains(":") && value.equals(local.getHostAddress())) return null;
+        if ((host == null || host.startsWith("[")) && value.startsWith("[")
+                && value.endsWith("]") && value.contains(":")) {
+            try {
+                if (InetAddress.ofLiteral(value.substring(1, value.length() - 1)).equals(local)) return null;
+            } catch (IllegalArgumentException ignored) { }
+        }
+        return error("403 Forbidden", "Incorrect REST service host.");
+    }
+
+    private void serve(Socket c, String host) {
         try (c) {
             c.setSoTimeout(15_000);
             InputStream in = c.getInputStream();
@@ -126,6 +159,12 @@ public final class RestApi {
                 answer = error("431 Request Header Fields Too Large", "Request header section exceeds limit.");
             } else {
                 HttpMessage req = new HttpMessage(headBytes);
+                String[] rejection = checkAuthority(req, host, c);
+                if (rejection != null) {
+                    writeJsonResponse(c.getOutputStream(), rejection, rejection[1].getBytes(StandardCharsets.UTF_8));
+                    HttpRejection.finish(c);
+                    return;
+                }
                 List<String> clValues = req.headers("Content-Length");
                 long length = 0;
                 String framingError = null;

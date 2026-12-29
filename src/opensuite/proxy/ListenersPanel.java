@@ -98,7 +98,7 @@ public class ListenersPanel extends JPanel {
                 opensuite.ui.Sections.besideTable(Ui.buttonColumn(add, edit, remove, startAll, stopAll),
                         opensuite.ui.Sections.withArrow(Ui.scroll(table), 720, 150)),
                 opensuite.ui.Sections.gap(15),
-                opensuite.ui.Sections.text("Every installation creates a CA certificate protected by Secret Service custody when available. Download it at http://axiom/cert/der or http://axiom/cert/pem (http://opensuite/cert alias supported), or export/rotate it below."),
+                opensuite.ui.Sections.text("Check the active CA before trusting it. A session CA changes on restart. Download the public certificate through the proxy at http://axiom/cert/der or http://axiom/cert/pem."),
                 opensuite.ui.Sections.gap(6),
                 caStatus,
                 opensuite.ui.Sections.gap(10),

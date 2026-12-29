@@ -1,8 +1,14 @@
 package opensuite.proxy;
 
+import opensuite.core.SuiteContext;
+import opensuite.engine.SecretBackend;
+import opensuite.v1.V1DisposableSecretBackend;
 import opensuite.testkit.Expect;
 import opensuite.testkit.Harness;
 
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -69,6 +75,46 @@ public final class CertificateAuthorityIsolationTest {
             } finally { delete(dir); }
         });
 
+        check("desktop credential adapter reopens a CA across backend instances without touching the OS vault", () -> {
+            // Preserve only the bytes the native API would own. No Java CA or
+            // backend instance is shared across the simulated launches.
+            var vault = new java.util.HashMap<String, byte[]>();
+            class Fixture extends NativeCaSecrets {
+                @Override LookupResult perform(Arena arena, Action action, String id, MemorySegment secret) {
+                    return switch (action) {
+                        case CREATE -> result(vault.putIfAbsent(id, secret.toArray(ValueLayout.JAVA_BYTE)) == null
+                                ? Status.OK : Status.ERROR);
+                        case READ -> {
+                            byte[] raw = vault.get(id);
+                            if (raw == null) yield result(Status.MISSING);
+                            yield readSecret(arena.allocateFrom(ValueLayout.JAVA_BYTE, raw), raw.length);
+                        }
+                        case DELETE -> result(vault.remove(id) == null ? Status.MISSING : Status.OK);
+                    };
+                }
+            }
+            Path dir = Files.createTempDirectory("ca-desktop");
+            try {
+                var first = new CertificateAuthority(dir, new Fixture());
+                Expect.equal(first.custodyMode(), CertificateAuthority.CustodyMode.KEYRING_CUSTODY, "credential saved");
+                String original = keyFingerprint(first);
+                first.dispose();
+                Expect.equal(vault.size(), 1, "one installation credential");
+                String id = vault.keySet().iterator().next();
+                byte[] password = vault.get(id);
+                vault.put(id, new byte[0]);
+                var temporary = new CertificateAuthority(dir, new Fixture());
+                Expect.isFalse(original.equals(keyFingerprint(temporary)), "invalid native response gives a session key");
+                Expect.equal(vault.get(id).length, 0, "invalid response does not trigger credential replacement");
+                vault.put(id, password);
+                var reopened = new CertificateAuthority(dir, new Fixture());
+                Expect.equal(keyFingerprint(reopened), original, "recovered original CA");
+                reopened.rotate();
+                Expect.equal(keyFingerprint(new CertificateAuthority(dir, new Fixture())), keyFingerprint(reopened),
+                        "rotated CA survives restart");
+            } finally { delete(dir); }
+        });
+
         check("the key is readable only by its owner", () -> {
             Path parent = Files.createTempDirectory("ca-perms");
             Path dir = parent.resolve("ca");
@@ -129,6 +175,12 @@ public final class CertificateAuthorityIsolationTest {
                     ks.setKeyEntry("ca", pair.key(), pw, new java.security.cert.Certificate[]{ pair.cert() });
                     try (var out = Files.newOutputStream(legacyFile)) { ks.store(out, pw); }
 
+                    byte[] saved = Files.readAllBytes(legacyFile);
+                    var temporary = new CertificateAuthority(dir, SecretBackend.UNCONFIGURED);
+                    Expect.isFalse(keyFingerprint(temporary).equals(before), "no fixed-password CA in active use");
+                    Expect.isTrue(java.util.Arrays.equals(saved, Files.readAllBytes(legacyFile)), "legacy file retained");
+                    Expect.isFalse(Files.exists(temporary.storePath()), "no unprotected replacement");
+
                     opensuite.v1.V1DisposableSecretBackend backend = new opensuite.v1.V1DisposableSecretBackend();
                     CertificateAuthority migrated = CertificateAuthority.openDailyDriver(dir, backend);
                     Expect.isTrue(migrated.migratedFromLegacy(), "legacy store flagged as migrated for " + legacyPw);
@@ -147,31 +199,75 @@ public final class CertificateAuthorityIsolationTest {
             }
         });
 
-        check("locked or unavailable SecretBackend falls back to ephemeral CA without touching existing ca-v1.p12", () -> {
-            Path dir = Files.createTempDirectory("ca-locked");
+        check("failed lookups keep the CA file and credential intact and report the fallback", () -> {
+            Path dir = Files.createTempDirectory("ca-preserve");
             try {
-                opensuite.v1.V1DisposableSecretBackend backend = new opensuite.v1.V1DisposableSecretBackend();
-                CertificateAuthority created = CertificateAuthority.openDailyDriver(dir, backend);
-                String diskFp = keyFingerprint(created);
-                byte[] diskBytes = Files.readAllBytes(created.storePath());
+                V1DisposableSecretBackend backend = new V1DisposableSecretBackend();
+                CertificateAuthority first = new CertificateAuthority(dir, backend);
+                byte[] saved = Files.readAllBytes(first.storePath());
+                for (SecretBackend.Status status : SecretBackend.Status.values()) {
+                    if (status == SecretBackend.Status.OK) continue;
+                    SecretBackend failing = new SecretBackend() {
+                        @Override public StoreResult store(String id, String l, String u, String s) {
+                            throw new AssertionError("unexpected credential overwrite");
+                        }
+                        @Override public LookupResult lookup(String id) {
+                            return new LookupResult(status, null, "private diagnostic");
+                        }
+                        @Override public StoreResult delete(String id) {
+                            throw new AssertionError("unexpected credential deletion");
+                        }
+                    };
+                    SuiteContext ctx = new SuiteContext();
+                    ProxyServer server = new ProxyServer(ctx, dir, failing);
+                    try {
+                        Expect.isFalse(keyFingerprint(first).equals(keyFingerprint(server.ca())), "temporary CA");
+                        Expect.isTrue(ctx.alerts().stream().anyMatch(a -> a.message.contains(status.name())
+                                && a.message.contains("session CA") && !a.message.contains("private diagnostic")),
+                                "fallback reason without backend details");
+                        Expect.isTrue(java.util.Arrays.equals(saved, Files.readAllBytes(first.storePath())), "original store");
+                        Expect.equal(keyFingerprint(new CertificateAuthority(dir, backend)), keyFingerprint(first),
+                                "original CA returns after " + status);
+                    } finally { server.stopAll(); }
+                }
+            } finally { delete(dir); }
+        });
 
-                opensuite.engine.SecretBackend locked = new opensuite.engine.SecretBackend() {
-                    @Override public StoreResult store(String id, String l, String u, String s) {
-                        return new StoreResult(Status.LOCKED, "keyring locked");
+        check("concurrent CA open leaves the first authority recoverable", () -> {
+            Path dir = Files.createTempDirectory("ca-lock");
+            try {
+                var backend = new V1DisposableSecretBackend();
+                var original = new CertificateAuthority(dir, backend);
+                try (var ch = opensuite.core.PrivateFiles.openForWrite(dir.resolve("ca-v1.lock"));
+                     var lock = ch.lock()) {
+                    var temporary = new CertificateAuthority(dir, backend);
+                    Expect.isTrue(temporary.custodyDetail().contains("LOCKED"), "busy lock reported");
+                    Expect.isFalse(keyFingerprint(original).equals(keyFingerprint(temporary)), "separate session key");
+                }
+                Expect.equal(keyFingerprint(new CertificateAuthority(dir, backend)), keyFingerprint(original),
+                        "lock release restores original CA");
+            } finally { delete(dir); }
+        });
+
+        check("a failed rotation leaves both the active key and the saved CA intact", () -> {
+            Path dir = Files.createTempDirectory("ca-rotation-failure");
+            try {
+                var backend = new V1DisposableSecretBackend();
+                var ca = new CertificateAuthority(dir, backend);
+                String original = keyFingerprint(ca);
+                byte[] saved = Files.readAllBytes(ca.storePath());
+                try (var ch = opensuite.core.PrivateFiles.openForWrite(dir.resolve("ca-v1.lock"));
+                     var lock = ch.lock()) {
+                    try {
+                        ca.rotate();
+                        throw new AssertionError("rotation must refuse a busy store");
+                    } catch (opensuite.v1.V1CertificateCustody.CustodyException expected) {
+                        Expect.equal(expected.backendStatus(), SecretBackend.Status.LOCKED, "busy store");
                     }
-                    @Override public LookupResult lookup(String id) {
-                        return new LookupResult(Status.LOCKED, null, "keyring locked");
-                    }
-                    @Override public StoreResult delete(String id) {
-                        return new StoreResult(Status.LOCKED, "keyring locked");
-                    }
-                };
-                CertificateAuthority fallback = CertificateAuthority.openDailyDriver(dir, locked);
-                Expect.equal(fallback.custodyMode(), CertificateAuthority.CustodyMode.EPHEMERAL_CUSTODY,
-                        "locked backend uses ephemeral session CA");
-                Expect.isFalse(keyFingerprint(fallback).equals(diskFp), "ephemeral fallback uses fresh session key");
-                Expect.isTrue(java.util.Arrays.equals(diskBytes, Files.readAllBytes(created.storePath())),
-                        "existing ca-v1.p12 preserved untouched when keyring is locked");
+                }
+                Expect.equal(keyFingerprint(ca), original, "the live CA is unchanged");
+                Expect.isTrue(java.util.Arrays.equals(saved, Files.readAllBytes(ca.storePath())), "the file is unchanged");
+                Expect.equal(keyFingerprint(new CertificateAuthority(dir, backend)), original, "restart after failed rotation");
             } finally { delete(dir); }
         });
 
@@ -191,18 +287,36 @@ public final class CertificateAuthorityIsolationTest {
             } finally { delete(dir); }
         });
 
-        check("a store that cannot be read is set aside and the proxy still gets an authority", () -> {
+        check("unreadable stores stay in place and can be recovered without changing the credential", () -> {
             Path dir = Files.createTempDirectory("ca-broken");
             try {
-                CertificateAuthority first = new CertificateAuthority(dir);
-                // What the old import did: a plain certificate copied over the store.
-                Files.write(first.storePath(), first.caCertificateDer());
-                CertificateAuthority second = new CertificateAuthority(dir);
-                Expect.isTrue(second.setAside() != null && Files.exists(second.setAside()), "the unreadable file is kept under another name");
-                Expect.isFalse(keyFingerprint(first).equals(keyFingerprint(second)), "a new authority was made");
-                CertificateAuthority third = new CertificateAuthority(dir);
-                Expect.isTrue(third.setAside() == null, "the next start reads the new store");
-                Expect.equal(keyFingerprint(third), keyFingerprint(second), "and keeps that authority");
+                var backend = new V1DisposableSecretBackend();
+                var original = new CertificateAuthority(dir, backend);
+                byte[] saved = Files.readAllBytes(original.storePath());
+                Files.write(original.storePath(), original.caCertificateDer());
+                var temporary = new CertificateAuthority(dir, backend);
+                Expect.isTrue(temporary.custodyDetail().contains("session CA"), "temporary CA in use");
+                Expect.isTrue(java.util.Arrays.equals(original.caCertificateDer(),
+                        Files.readAllBytes(original.storePath())), "unreadable file preserved in place");
+                Files.write(original.storePath(), saved);
+                Expect.equal(keyFingerprint(new CertificateAuthority(dir, backend)), keyFingerprint(original),
+                        "restored store still opens");
+                var replacement = new CertificateAuthority(dir, backend);
+                replacement.rotate();
+                Expect.equal(replacement.caCertificate().getBasicConstraints(), 0, "new CA only signs leaves");
+                Files.write(original.storePath(), saved);
+                Expect.equal(keyFingerprint(new CertificateAuthority(dir, backend)), keyFingerprint(original),
+                        "the pre-rotation file still has its matching credential");
+            } finally { delete(dir); }
+        });
+
+        check("unreadable legacy file is preserved without creating a replacement", () -> {
+            Path dir = Files.createTempDirectory("ca-legacy-broken");
+            try {
+                Path legacy = Files.writeString(dir.resolve("ca.p12"), "invalid fixture");
+                var temporary = new CertificateAuthority(dir, new V1DisposableSecretBackend());
+                Expect.equal(Files.readString(legacy), "invalid fixture", "original legacy file retained");
+                Expect.isFalse(Files.exists(temporary.storePath()), "no new store");
             } finally { delete(dir); }
         });
 

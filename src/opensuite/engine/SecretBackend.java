@@ -7,6 +7,8 @@ package opensuite.engine;
  */
 public interface SecretBackend {
 
+    default String displayName() { return "system credential store"; }
+
     enum Status {
         /** Operation succeeded. */
         OK,

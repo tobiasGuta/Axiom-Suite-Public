@@ -24,7 +24,7 @@ The original project does not sponsor or endorse this fork.
 Use [Issues](https://github.com/tobiasGuta/Axiom-Suite-Public/issues) for ordinary bugs and suggestions.
 For a suspected security problem, [report it privately](SECURITY.md#report-a-security-problem-privately).
 
-**Modified 2026-12-28** under the [GNU AGPL v3.0](LICENSE).
+**Modified 2026-12-29** under the [GNU AGPL v3.0](LICENSE).
 See [what changed](CHANGES.md), [credits](CREDITS.md) and
 [third-party notices](THIRD-PARTY-NOTICES.md).
 
@@ -32,12 +32,12 @@ See [what changed](CHANGES.md), [credits](CREDITS.md) and
 
 Use the same standalone JAR on Windows, macOS and Linux. Install **JDK 25** and back up any existing project before opening it.
 
-1. Download `axiom-suite-v1.0.0-beta.2.jar` and `SHA256SUMS` from the [beta.2 release](https://github.com/tobiasGuta/Axiom-Suite-Public/releases/tag/v1.0.0-beta.2).
+1. Download `axiom-suite-v1.0.0-beta.3.jar` and `SHA256SUMS` from the [beta.3 release](https://github.com/tobiasGuta/Axiom-Suite-Public/releases/tag/v1.0.0-beta.3).
 2. Check the JAR's SHA-256 against the matching entry in `SHA256SUMS`.
 3. Open a terminal in the download folder and run the following command.
 
 ```sh
-java -jar axiom-suite-v1.0.0-beta.2.jar --inert
+java -jar axiom-suite-v1.0.0-beta.3.jar --inert
 ```
 
 The `--inert` flag keeps automatic proxy listeners off at startup. Omit it to use your configured listener policy.

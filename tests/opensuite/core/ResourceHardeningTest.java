@@ -369,12 +369,13 @@ public final class ResourceHardeningTest {
             s.set(RestApi.RUNNING, "true");
             try {
                 int port = api.port();
+                String authority = "127.0.0.1:" + port;
                 // A normal HTTP client waits for a response without closing its write side.
-                for (String request : java.util.List.of("GET /v0.1/ HTTP/1.1\r\nHost: localhost\r\n\r\n",
-                        "GET /v0.1/history HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n",
-                        "GET /v0.1/history HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}")) {
+                for (String request : java.util.List.of("GET /v0.1/ HTTP/1.1\r\nHost: " + authority + "\r\n\r\n",
+                        "GET /v0.1/history HTTP/1.1\r\nHost: " + authority + "\r\nContent-Length: 0\r\n\r\n",
+                        "GET /v0.1/history HTTP/1.1\r\nHost: " + authority + "\r\nContent-Length: 2\r\n\r\n{}")) {
                     try (Socket sock = new Socket("127.0.0.1", port)) {
-                        sock.setSoTimeout(5000);
+                        sock.setSoTimeout(2000);
                         sock.getOutputStream().write(bytes(request));
                         String resp = new String(sock.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
                         Expect.isTrue(resp.startsWith("HTTP/1.1 200"), "REST should reply before EOF: " + resp);
@@ -382,7 +383,7 @@ public final class ResourceHardeningTest {
                 }
                 try (Socket sock = new Socket("127.0.0.1", port)) {
                     sock.setSoTimeout(5000);
-                    sock.getOutputStream().write(bytes("POST /v0.1/scan HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\n{}"));
+                    sock.getOutputStream().write(bytes("POST /v0.1/scan HTTP/1.1\r\nHost: " + authority + "\r\nContent-Length: 3\r\n\r\n{}"));
                     sock.shutdownOutput();
                     String resp = new String(sock.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
                     Expect.isTrue(resp.startsWith("HTTP/1.1 400"), "REST should reject an incomplete body: " + resp);
@@ -393,7 +394,7 @@ public final class ResourceHardeningTest {
                 try (Socket sock = new Socket("127.0.0.1", port)) {
                     sock.setSoTimeout(5000);
                     OutputStream os = sock.getOutputStream();
-                    os.write(Bytes.concat(bytes("GET /v0.1/ HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Pad: "), bigHdr, bytes("\r\n\r\n")));
+                    os.write(Bytes.concat(bytes("GET /v0.1/ HTTP/1.1\r\nHost: " + authority + "\r\nX-Pad: "), bigHdr, bytes("\r\n\r\n")));
                     os.flush();
                     String resp = new String(sock.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
                     Expect.isTrue(resp.startsWith("HTTP/1.1 431"), "REST API returns 431 on oversized headers: " + resp);
@@ -402,7 +403,7 @@ public final class ResourceHardeningTest {
                 try (Socket sock = new Socket("127.0.0.1", port)) {
                     sock.setSoTimeout(5000);
                     OutputStream os = sock.getOutputStream();
-                    os.write(bytes("POST /v0.1/scan HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: "
+                    os.write(bytes("POST /v0.1/scan HTTP/1.1\r\nHost: " + authority + "\r\nContent-Length: "
                             + (ResourceBudgets.MAX_REST_BODY_BYTES + 1L) + "\r\n\r\n"));
                     os.flush();
                     String resp = new String(sock.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
@@ -412,7 +413,7 @@ public final class ResourceHardeningTest {
                 try (Socket sock = new Socket("127.0.0.1", port)) {
                     sock.setSoTimeout(5000);
                     OutputStream os = sock.getOutputStream();
-                    os.write(bytes("POST /v0.1/scan HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\nContent-Length: 4\r\n\r\n{}"));
+                    os.write(bytes("POST /v0.1/scan HTTP/1.1\r\nHost: " + authority + "\r\nContent-Length: 2\r\nContent-Length: 4\r\n\r\n{}"));
                     os.flush();
                     String resp = new String(sock.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
                     Expect.isTrue(resp.startsWith("HTTP/1.1 400"), "REST API returns 400 on conflicting CL: " + resp);

@@ -57,6 +57,23 @@ Check the [platform matrix](docs/docs/verify.md#what-runs-on-each-platform) befo
 
 A passing run still prints intentional `ERROR` lines to standard error from negative test cases (corrupt settings, disallowed `.osuite` serialized classes, thread interruption checks). A failure is indicated by a `FAIL` line and a non-zero exit code.
 
+### Confirm CA persistence on Windows and macOS
+
+Use a disposable runner with a signed-in user. This opt-in check writes one test credential to Windows Credential Manager or macOS Keychain. It leaves browser and system trust settings alone. The regular test suite uses an in-memory backend.
+
+Run in Bash from the repository root (Git Bash on Windows).
+
+```bash
+./fetch-jdk.sh
+./build.sh
+./jdk/bin/javac -cp dist/opensuite.jar -d build-smoke tools/NativeCaSmoke.java
+sep=:
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) sep=';' ;; esac
+RUNNER_TEMPORARY_CA_TEST=true ./jdk/bin/java -cp "dist/opensuite.jar${sep}build-smoke" opensuite.proxy.NativeCaSmoke
+```
+
+Look for three passes. A fresh JVM must reopen the original CA, another must reopen the rotated CA, and cleanup must remove the credential and temporary files. A session-only CA fails this check. Discard the runner after the test, especially if the process was interrupted.
+
 ## V1 Closed-World Compile Gate
 
 On Linux, `./v1/v1-compile.sh` checks `src/opensuite/v1/` for a strict closed-world compile boundary prohibiting legacy/unwanted workbench coupling (`PROHIBITED_ABSENT=43`, `PRESENT=0`). Always compile into a temporary output directory and remove it afterward:
@@ -101,7 +118,7 @@ Look specifically for `AWT-EventQueue` stack frames during history selection swi
 - **9 top-level tools:** `Bootstrap.registerTools` and `SuiteFrame.installTab` expose `Dashboard`, `Target`, `Proxy`, `Intruder`, `Repeater`, `Decoder`, `Comparer`, `Logger`, and `Extensions`.
 - **Launcher &amp; compositor handling (`run.sh`):** Sets `_JAVA_AWT_WM_NONREPARENTING=1` automatically on tiling/wlroots compositors (`sway`, `i3`, `hyprland`, `river`, `dwl`, `bspwm`, `labwc`, `niri`, `wayfire`, `awesome`, `xmonad`, `qtile`), prefers `jdk/` if present, enables `-XX:+UseCompactObjectHeaders` when supported by the JVM, and reads optional `~/.opensuite/memory-mb`.
 - **Detached styling &amp; background formatting (`HttpEditor`, `PrettyPrint`, `Advisory`):** Large (>64 KiB) read-only `Pretty` views build formatted text and detached `FastStyledDocument` instances on a latest-wins worker keyed by a generation token before installing on the EDT; `CoalescingHighlighter` coalesces range damages to avoid redundant `FlowView` relayouts.
-- **CA &amp; local data (`~/.opensuite/`):** CA custody uses `~/.opensuite/ca/ca-v1.p12` (`0600` owner permissions via `PrivateFiles`) backed by OS Secret Service keyring or safe ephemeral session fallback. Custom and override declarative passive rules live under `~/.opensuite/rules/*.json`. Disk-backed HTTP and WebSocket captures spill under `~/.opensuite/traffic` and `~/.opensuite/ws-traffic`. Extensions are listed in `~/.opensuite/extensions.tsv`.
+- **CA &amp; local data (`~/.opensuite/`):** CA custody uses `~/.opensuite/ca/ca-v1.p12` (`0600` owner permissions via `PrivateFiles`) backed by Secret Service, macOS Keychain or Windows Credential Manager with a temporary session fallback. Custom and override declarative passive rules live under `~/.opensuite/rules/*.json`. Disk-backed HTTP and WebSocket captures spill under `~/.opensuite/traffic` and `~/.opensuite/ws-traffic`. Extensions are listed in `~/.opensuite/extensions.tsv`.
 
 ## Documentation site
 
@@ -145,7 +162,7 @@ Build on the target architecture in a clean checkout. Use a disposable VM or CI 
 
 Run `./fetch-jdk.sh` and `./fetch-browser.sh` first. Skip the browser download on ARM64 Linux, where the browser and driver come from the system. The smoke test there covers the AppImage and proxy only.
 
-Set `OPENSUITE_BUILD` to the tag for the build, for example `export OPENSUITE_BUILD=v1.0.0-beta.2`. The desktop reports the full tag from the JAR manifest. Native launchers use its numeric portion. Without a tag the scripts use a UTC timestamp. Run the package command in Bash, including Git Bash on Windows.
+Set `OPENSUITE_BUILD` to the tag for the build, for example `export OPENSUITE_BUILD=v1.0.0-beta.3`. The desktop reports the full tag from the JAR manifest. Native launchers use its numeric portion. Without a tag the scripts use a UTC timestamp. Run the package command in Bash, including Git Bash on Windows.
 
 | Platform | Build | Verify the resulting file |
 |---|---|---|

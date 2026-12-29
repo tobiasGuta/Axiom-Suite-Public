@@ -207,18 +207,12 @@ public class ProxyServer {
     public ProxyServer(SuiteContext ctx, Path caDir, opensuite.engine.SecretBackend secretBackend) throws Exception {
         this.ctx = ctx;
         this.ca = CertificateAuthority.openDailyDriver(caDir, secretBackend);
-        if (ca.setAside() != null) {
-            ctx.alert("proxy", "The CA store could not be read, so a new CA certificate was generated. Install the new"
-                    + " certificate in any browser or tool that trusted the old one. The unreadable store was kept as "
-                    + ca.setAside());
-        }
         if (ca.migratedFromLegacy()) {
-            ctx.alert("proxy", "migrated legacy CA keystore into Secret Service custody (" + ca.storePath().getFileName() + ")");
+            ctx.alert("proxy", "Migrated legacy CA. " + ca.custodySummary());
         }
         if (ca.custodyMode() == CertificateAuthority.CustodyMode.EPHEMERAL_CUSTODY
-                && secretBackend != null
                 && !(secretBackend instanceof opensuite.v1.V1DisposableSecretBackend)) {
-            ctx.alert("proxy", "CA custody fallback active: " + ca.custodyDetail());
+            ctx.alert("proxy", ca.custodyDetail());
         }
         requestRules.add(new ProxyRule(true, "or", "file extension", "does not match",
                 "(^gif$|^jpg$|^png$|^css$|^js$|^ico$|^svg$|^eot$|^woff$|^woff2$|^ttf$)"));
@@ -432,6 +426,34 @@ public class ProxyServer {
     }
 
     public int openProfileEndpointCount() { return profileEndpoints.size(); }
+
+    // Compare live sockets, including ephemeral profile ports. A null address
+    // asks only whether this port needs a transport with a pre-connect check.
+    private boolean listenerMatches(int port, InetAddress address) throws SocketException {
+        for (ServerSocket socket : sockets.values()) {
+            if (matches(socket, port, address)) return true;
+        }
+        for (ProfileProxyEndpoint ep : profileEndpoints) {
+            if (matches(ep.serverSocket, port, address)) return true;
+        }
+        return false;
+    }
+
+    private static boolean matches(ServerSocket listener, int port, InetAddress address) throws SocketException {
+        if (listener.isClosed() || listener.getLocalPort() != port) return false;
+        if (address == null) return true;
+        InetAddress bound = listener.getInetAddress();
+        return bound != null && (address.isAnyLocalAddress() || bound.equals(address)
+                || (bound.isAnyLocalAddress() && (address.isLoopbackAddress()
+                        || NetworkInterface.getByInetAddress(address) != null)));
+    }
+
+    private void checkUpstream(InetSocketAddress peer) throws IOException {
+        if (peer.isUnresolved()) throw new UnknownHostException(peer.getHostString());
+        if (listenerMatches(peer.getPort(), peer.getAddress())) {
+            throw new IOException("Refusing to forward to a local proxy listener");
+        }
+    }
 
     public boolean anyRunning() { return !sockets.isEmpty(); }
     public int openListenerCount() { return sockets.size(); }
@@ -767,7 +789,7 @@ public class ProxyServer {
         private void passThrough(String host, int port, InputStream in, OutputStream out) throws Exception {
             Socket upstream;
             try {
-                upstream = HttpClient.openSocket(new HttpService(host, port, false), 15000, 0);
+                upstream = HttpClient.openSocket(new HttpService(host, port, false), 15000, 0, null, ProxyServer.this::checkUpstream);
             } catch (Exception e) {
                 out.write(Bytes.bytes("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"));
                 out.flush();
@@ -932,6 +954,7 @@ public class ProxyServer {
             entry.setEdited(wasModified);
 
             HttpClient.Options opt = new HttpClient.Options();
+            opt.connectGuard = ProxyServer.this::checkUpstream;
             opt.updateContentLength = false;
             opt.unpackGzip = unpackGzip;
             opt.followRedirects = false;
@@ -1092,6 +1115,7 @@ public class ProxyServer {
             entry.setEdited(wasModified);
 
             HttpClient.Options opt = new HttpClient.Options();
+            opt.connectGuard = ProxyServer.this::checkUpstream;
             opt.updateContentLength = false;
             opt.unpackGzip = unpackGzip;
             opt.followRedirects = false;
@@ -1340,7 +1364,7 @@ public class ProxyServer {
         // target does not actually have.
     }
 
-    private static boolean canUseHttp2Upstream(HttpService svc, HttpMessage req) {
+    private boolean canUseHttp2Upstream(HttpService svc, HttpMessage req) {
         if (svc == null || req == null) return false;
         String authority = svc.defaultPort() ? svc.host() : svc.host() + ":" + svc.port();
         String host = req.header("Host");
@@ -1355,8 +1379,11 @@ public class ProxyServer {
             String scheme = svc.secure() ? "https" : "http";
             String pq = req.path() + (req.query().isEmpty() ? "" : "?" + req.query());
             if (pq.isEmpty()) pq = "/";
-            URI.create(scheme + "://" + authority + pq);
-            return true;
+            URI target = URI.create(scheme + "://" + authority + pq);
+            int port = target.getPort() < 0 ? (svc.secure() ? 443 : 80) : target.getPort();
+            // The JDK HTTP/2 client resolves names internally. On listener ports,
+            // use the guarded HTTP/1 upstream while keeping the browser on HTTP/2.
+            return port == svc.port() && !listenerMatches(port, null);
         } catch (Exception e) {
             return false;
         }
@@ -1496,7 +1523,7 @@ public class ProxyServer {
             // and then says nothing must not hold this thread and its
             // connection permit forever. The read timeout is lifted below,
             // once the upgrade completes, because WebSockets idle between frames.
-            up = HttpClient.openSocket(svc, 15000, 15000);
+            up = HttpClient.openSocket(svc, 15000, 15000, null, this::checkUpstream);
             OutputStream upOut = up.getOutputStream();
             InputStream upIn = new BufferedInputStream(up.getInputStream(), 32768);
             upOut.write(request.raw());

@@ -90,7 +90,7 @@ public class CertificateAuthority {
         if (Boolean.getBoolean("opensuite.test.inMemorySettings")) {
             return TEST_IN_MEMORY_BACKEND;
         }
-        return (!Os.MAC && !Os.WINDOWS) ? new FedoraSecretService() : SecretBackend.UNCONFIGURED;
+        return Os.MAC || Os.WINDOWS ? NativeCaSecrets.current() : new FedoraSecretService();
     }
 
     /** Injects a custom default {@link SecretBackend} (pass {@code null} to restore platform default). */
@@ -180,6 +180,10 @@ public class CertificateAuthority {
         this.leafKeyPair = g.generateKeyPair();
     }
 
+    static String credentialId(Path dir) {
+        return "axiom-ca-" + sha256Hex(dir.toAbsolutePath().normalize().toString()).substring(0, 16);
+    }
+
     private void initDailyDriverCustody(Path dir, SecretBackend backend) throws Exception {
         PrivateFiles.requireNoSymlinkAncestors(dir);
         PrivateFiles.ensureDirectory(dir);
@@ -191,119 +195,69 @@ public class CertificateAuthority {
         this.custodyGate = gate;
         this.custodyToken = token;
 
-        String itemId = "axiom-ca-" + sha256Hex(dir.toString()).substring(0, 16);
+        String itemId = credentialId(dir);
         boolean usableBackend = backend != null && backend != SecretBackend.UNCONFIGURED;
         Path v1Store = dir.resolve("ca-v1.p12");
         Path legacyStore = dir.resolve("ca.p12");
 
-        if (Files.exists(v1Store, LinkOption.NOFOLLOW_LINKS)) {
+        if (usableBackend) this.custody = new V1CertificateCustody(dir, backend, itemId);
+        if (!Files.notExists(v1Store, LinkOption.NOFOLLOW_LINKS)) {
             PrivateFiles.requireOwnerOnlyFile(v1Store);
-            if (usableBackend) {
-                V1CertificateCustody c = new V1CertificateCustody(dir, backend, itemId);
-                try {
-                    CertificateAuthority opened = c.openExisting(gate, token);
-                    this.custody = c;
-                    adoptLoadedAuthority(opened);
-                    this.custodyMode = (backend instanceof V1DisposableSecretBackend)
-                            ? CustodyMode.EPHEMERAL_CUSTODY : CustodyMode.KEYRING_CUSTODY;
-                    this.custodyDetail = (this.custodyMode == CustodyMode.KEYRING_CUSTODY)
-                            ? "Protected by Secret Service custody (ca-v1.p12)"
-                            : "Protected by in-memory SecretBackend (ca-v1.p12)";
-                    return;
-                } catch (V1CertificateCustody.CustodyException ce) {
-                    if (isTransientKeyringUnavailable(ce.backendStatus())) {
-                        this.custody = c;
-                        installEphemeralFallback(
-                                "Secret Service " + ce.backendStatus() + " (" + ce.getMessage()
-                                        + "); using ephemeral session CA; existing ca-v1.p12 preserved untouched.");
-                        return;
-                    }
-                    // Unreadable or corrupt store (or missing secret with orphaned file): set aside and regenerate.
-                    Path aside = v1Store.resolveSibling("ca-v1.p12.unreadable-" + System.currentTimeMillis());
-                    Files.move(v1Store, aside, StandardCopyOption.REPLACE_EXISTING);
-                    this.setAside = aside;
-                    try { backend.delete(itemId); } catch (RuntimeException ignored) {}
-                    try {
-                        CertificateAuthority created = c.createExplicitly(gate, token);
-                        this.custody = c;
-                        adoptLoadedAuthority(created);
-                        this.custodyMode = (backend instanceof V1DisposableSecretBackend)
-                                ? CustodyMode.EPHEMERAL_CUSTODY : CustodyMode.KEYRING_CUSTODY;
-                        this.custodyDetail = "Replaced unreadable store; "
-                                + ((this.custodyMode == CustodyMode.KEYRING_CUSTODY)
-                                ? "protected by Secret Service custody (ca-v1.p12)"
-                                : "protected by in-memory SecretBackend (ca-v1.p12)");
-                        return;
-                    } catch (V1CertificateCustody.CustodyException ce2) {
-                        this.custody = c;
-                        installEphemeralFallback(
-                                "Secret Service " + ce2.backendStatus() + " after store recovery; using ephemeral session CA.");
-                        return;
-                    }
-                }
+            if (!usableBackend) {
+                installEphemeralFallback("Secure storage is unavailable. Using a session CA. Saved CA unchanged.");
+                return;
             }
-            installEphemeralFallback("No SecretBackend available; using ephemeral session CA; existing ca-v1.p12 preserved untouched.");
+            try {
+                useStoredAuthority(custody.openExisting(gate, token));
+            } catch (V1CertificateCustody.CustodyException ce) {
+                // A missing or inaccessible credential can be temporary. Only an
+                // explicit rotation or import may replace an existing CA.
+                installEphemeralFallback("Could not open the saved CA (" + ce.backendStatus()
+                        + "). Using a session CA. The saved CA and its credential are unchanged.");
+            }
             return;
         }
 
-        if (Files.exists(legacyStore, LinkOption.NOFOLLOW_LINKS)) {
-            PrivateFiles.requireOwnerOnlyFile(legacyStore);
-            Pair legacyPair = tryReadLegacyStoreForMigration(legacyStore);
-            if (legacyPair != null) {
-                if (usableBackend) {
-                    V1CertificateCustody c = new V1CertificateCustody(dir, backend, itemId);
-                    try {
-                        CertificateAuthority migrated = c.importExplicitly(gate, token, legacyPair);
-                        this.custody = c;
-                        adoptLoadedAuthority(migrated);
-                        Files.deleteIfExists(legacyStore);
-                        this.migratedFromLegacy = true;
-                        this.custodyMode = (backend instanceof V1DisposableSecretBackend)
-                                ? CustodyMode.EPHEMERAL_CUSTODY : CustodyMode.KEYRING_CUSTODY;
-                        this.custodyDetail = "Migrated legacy ca.p12 into Secret Service custody (ca-v1.p12)";
-                        return;
-                    } catch (V1CertificateCustody.CustodyException ce) {
-                        this.custody = c;
-                        this.caCert = legacyPair.cert();
-                        this.caKey = legacyPair.key();
-                        this.custodyMode = CustodyMode.EPHEMERAL_CUSTODY;
-                        this.custodyDetail = "Loaded legacy ca.p12 in memory; Secret Service "
-                                + ce.backendStatus() + " prevented migration to ca-v1.p12.";
-                        return;
-                    }
+        boolean legacy = !Files.notExists(legacyStore, LinkOption.NOFOLLOW_LINKS);
+        if (legacy) PrivateFiles.requireOwnerOnlyFile(legacyStore);
+        if (!usableBackend) {
+            installEphemeralFallback("Secure storage is unavailable. Using a session CA."
+                    + (legacy ? " Legacy ca.p12 was left in place." : ""));
+            return;
+        }
+        try {
+            if (legacy) {
+                Pair pair = tryReadLegacyStoreForMigration(legacyStore);
+                if (pair == null) {
+                    installEphemeralFallback("Could not read legacy ca.p12. Using a session CA. File unchanged.");
+                    return;
                 }
-                this.caCert = legacyPair.cert();
-                this.caKey = legacyPair.key();
-                this.custodyMode = CustodyMode.EPHEMERAL_CUSTODY;
-                this.custodyDetail = "Loaded legacy ca.p12 in memory; Secret Service unavailable for migration.";
-                return;
+                custody.importExplicitly(gate, token, pair).dispose();
+                // Verify the saved file with a fresh credential lookup before
+                // retiring the only legacy copy.
+                useStoredAuthority(custody.openExisting(gate, token));
+                if (!caCert.equals(pair.cert())) {
+                    custodyDetail += ". Legacy ca.p12 retained because its certificate differs.";
+                    return;
+                }
+                Files.deleteIfExists(legacyStore);
+                this.migratedFromLegacy = true;
+            } else {
+                useStoredAuthority(custody.createExplicitly(gate, token));
             }
-            Path aside = legacyStore.resolveSibling("ca.p12.unreadable-" + System.currentTimeMillis());
-            Files.move(legacyStore, aside, StandardCopyOption.REPLACE_EXISTING);
-            this.setAside = aside;
+        } catch (V1CertificateCustody.CustodyException ce) {
+            installEphemeralFallback("Could not save the CA (" + ce.backendStatus() + "). Using a session CA."
+                    + (legacy ? " Legacy ca.p12 was left in place." : ""));
         }
+    }
 
-        if (usableBackend) {
-            V1CertificateCustody c = new V1CertificateCustody(dir, backend, itemId);
-            try {
-                CertificateAuthority created = c.createExplicitly(gate, token);
-                this.custody = c;
-                adoptLoadedAuthority(created);
-                this.custodyMode = (backend instanceof V1DisposableSecretBackend)
-                        ? CustodyMode.EPHEMERAL_CUSTODY : CustodyMode.KEYRING_CUSTODY;
-                this.custodyDetail = (this.custodyMode == CustodyMode.KEYRING_CUSTODY)
-                        ? "Protected by Secret Service custody (ca-v1.p12)"
-                        : "Protected by in-memory SecretBackend (ca-v1.p12)";
-                return;
-            } catch (V1CertificateCustody.CustodyException ce) {
-                this.custody = c;
-                installEphemeralFallback(
-                        "Secret Service " + ce.backendStatus() + " (" + ce.getMessage()
-                                + "); using ephemeral session CA (not persisted).");
-                return;
-            }
-        }
-        installEphemeralFallback("Secret Service unavailable; using ephemeral session CA (not persisted).");
+    private void useStoredAuthority(CertificateAuthority loaded) {
+        adoptLoadedAuthority(loaded);
+        custodyMode = secretBackend instanceof V1DisposableSecretBackend
+                ? CustodyMode.EPHEMERAL_CUSTODY : CustodyMode.KEYRING_CUSTODY;
+        custodyDetail = custodyMode == CustodyMode.KEYRING_CUSTODY
+                ? "Protected by " + secretBackend.displayName() + " (ca-v1.p12)"
+                : "Protected by in-memory SecretBackend (ca-v1.p12)";
     }
 
     private void adoptLoadedAuthority(CertificateAuthority loaded) {
@@ -320,30 +274,19 @@ public class CertificateAuthority {
         this.custodyDetail = detail;
     }
 
-    private static boolean isTransientKeyringUnavailable(SecretBackend.Status status) {
-        return status == SecretBackend.Status.LOCKED
-                || status == SecretBackend.Status.UNAVAILABLE
-                || status == SecretBackend.Status.CANCELED;
-    }
-
     private static Pair tryReadLegacyStoreForMigration(Path legacyStore) {
         for (String legacySecret : LEGACY_READ_ONLY_PASSWORDS) {
             char[] pw = legacySecret.toCharArray();
             try {
                 return readStore(legacyStore, pw);
             } catch (Exception ignored) {
-                // Try next legacy password or fall back to set-aside if corrupt.
+                // Try the next supported legacy password without modifying the file.
             } finally {
                 java.util.Arrays.fill(pw, '\0');
             }
         }
         return null;
     }
-
-    private Path setAside;
-
-    /** Where an unreadable store was moved at start, when a new authority had to replace it; null otherwise. */
-    public Path setAside() { return setAside; }
 
     /** A CA certificate with its private key, read from files and checked, not yet in use. */
     public record Pair(X509Certificate cert, PrivateKey key) {}
@@ -474,7 +417,7 @@ public class CertificateAuthority {
 
         JcaX509v3CertificateBuilder b = new JcaX509v3CertificateBuilder(
                 name, serial, from, to, name, kp.getPublic());
-        b.addExtension(Extension.basicConstraints, true, new BasicConstraints(true));
+        b.addExtension(Extension.basicConstraints, true, new BasicConstraints(0));
         b.addExtension(Extension.keyUsage, true,
                 new KeyUsage(KeyUsage.keyCertSign | KeyUsage.cRLSign | KeyUsage.digitalSignature));
         JcaX509ExtensionUtils u = new JcaX509ExtensionUtils();
@@ -506,7 +449,8 @@ public class CertificateAuthority {
             try (OutputStream out = java.nio.channels.Channels.newOutputStream(opensuite.core.PrivateFiles.openForWrite(fresh))) {
                 ks.store(out, password);
             }
-            opensuite.core.PrivateFiles.replace(fresh, storePath);
+            // Refuse a non-atomic replacement of a working CA.
+            Files.move(fresh, storePath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } finally {
             Files.deleteIfExists(fresh);
         }
@@ -561,7 +505,7 @@ public class CertificateAuthority {
             throw new UnsupportedOperationException("Custody-managed CA must be updated through V1CertificateCustody.");
         }
         Pair valid = checked(pair.cert(), pair.key());
-        persistAuthorityPair(valid, "Imported CA certificate");
+        persistAuthorityPair(valid);
     }
 
     /** Generates and activates a fresh CA certificate and private key, rotating custody storage when available. */
@@ -570,38 +514,17 @@ public class CertificateAuthority {
             throw new UnsupportedOperationException("Custody-managed CA must be rotated through V1CertificateCustody.");
         }
         Pair fresh = generateAuthorityPair("CN=Axiom Suite Local Proxy CA, O=Axiom Suite, OU=Certificate Authority");
-        persistAuthorityPair(fresh, "Rotated CA certificate");
+        persistAuthorityPair(fresh);
     }
 
-    private void persistAuthorityPair(Pair valid, String actionLabel) throws Exception {
-        X509Certificate oldCert = caCert;
-        PrivateKey oldKey = caKey;
+    private void persistAuthorityPair(Pair valid) throws Exception {
         if (custody != null) {
-            try {
-                CertificateAuthority stored = custody.replaceExplicitly(custodyGate, custodyToken, valid);
-                adoptLoadedAuthority(stored);
-                this.custodyMode = (secretBackend instanceof V1DisposableSecretBackend)
-                        ? CustodyMode.EPHEMERAL_CUSTODY : CustodyMode.KEYRING_CUSTODY;
-                this.custodyDetail = actionLabel + ": "
-                        + ((this.custodyMode == CustodyMode.KEYRING_CUSTODY)
-                        ? "protected by Secret Service custody (ca-v1.p12)"
-                        : "protected by in-memory SecretBackend (ca-v1.p12)");
-            } catch (V1CertificateCustody.CustodyException ce) {
-                if (!isTransientKeyringUnavailable(ce.backendStatus())) {
-                    caCert = oldCert;
-                    caKey = oldKey;
-                    throw ce;
-                }
-                this.caCert = valid.cert();
-                this.caKey = valid.key();
-                this.custodyMode = CustodyMode.EPHEMERAL_CUSTODY;
-                this.custodyDetail = actionLabel + " in memory only; Secret Service " + ce.backendStatus() + ".";
-            }
+            useStoredAuthority(custody.replaceExplicitly(custodyGate, custodyToken, valid));
         } else {
             this.caCert = valid.cert();
             this.caKey = valid.key();
             this.custodyMode = CustodyMode.EPHEMERAL_CUSTODY;
-            this.custodyDetail = actionLabel + " in ephemeral session CA (no SecretBackend).";
+            this.custodyDetail = "Using a session CA. Secure storage is unavailable.";
         }
         cache.clear();
         cacheOrder.clear();
@@ -613,7 +536,7 @@ public class CertificateAuthority {
 
     public String custodySummary() {
         return switch (custodyMode) {
-            case KEYRING_CUSTODY -> "Secret Service custody (ca-v1.p12)";
+            case KEYRING_CUSTODY -> custodyDetail;
             case EPHEMERAL_CUSTODY -> (custodyDetail != null && !custodyDetail.isEmpty())
                     ? custodyDetail : "Ephemeral session CA";
             case V1_STRICT_CUSTODY -> "V1 strict custody (ca-v1.p12)";

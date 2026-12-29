@@ -9,8 +9,49 @@ import java.util.List;
 /** The REST API: who is let in, and what each endpoint answers. */
 public final class RestApiTest {
 
+    private static void expectStatus(int port, String path, String headers, int expected) throws Exception {
+        try (var socket = new java.net.Socket("127.0.0.1", port)) {
+            socket.setSoTimeout(2000);
+            socket.getOutputStream().write(Bytes.bytes("GET " + path + " HTTP/1.1\r\n" + headers + "\r\n"));
+            String response = Bytes.str(socket.getInputStream().readAllBytes());
+            Expect.isTrue(response.startsWith("HTTP/1.1 " + expected + " "),
+                    "expected " + expected + ", got " + response.lines().findFirst().orElse("no reply"));
+        }
+    }
+
     public void run() {
         Harness.suite("rest api");
+
+        Harness.test("the listener checks Host and Origin before dispatch with or without a key", () -> {
+            SuiteContext ctx = new SuiteContext();
+            Settings s = ctx.settings();
+            String key = RestApi.newKey();
+            try {
+                s.set(RestApi.URL, "http://127.0.0.1:0");
+                s.set(RestApi.KEYS, "true\tci\t2026-01-01\t" + RestApi.hash(key) + "\n");
+                s.set(RestApi.RUNNING, "true");
+                int port = ctx.restApi().port();
+                String local = "Host: 127.0.0.1:" + port + "\r\n";
+                for (boolean keyless : List.of(true, false)) {
+                    s.set(RestApi.NO_KEY, Boolean.toString(keyless));
+                    String path = (keyless ? "" : "/" + key) + "/v0.1/history";
+                    expectStatus(port, path, local, 200);
+                    expectStatus(port, path, "Host: unrelated.test:" + port + "\r\n", 403);
+                    expectStatus(port, path, "", 400);
+                    expectStatus(port, path, local + "hOSt: unrelated.test\r\n", 400);
+                    expectStatus(port, path, "Host: 127.0.0.1\r\n", 403);
+                    expectStatus(port, path, "Host: 127.0.0.1:" + (port - 1) + "\r\n", 403);
+                    expectStatus(port, path, local + "Origin: https://unrelated.test\r\n", 403);
+                    expectStatus(port, path, local + "oRiGiN: null\r\n", 403);
+                    expectStatus(port, path, local + "Origin:\r\n", 403);
+                    if (!keyless) expectStatus(port, "/v0.1/history", local, 401);
+                }
+            } catch (Exception e) { throw new RuntimeException(e); }
+            finally {
+                s.set(RestApi.RUNNING, "false");
+                for (String k : List.of(RestApi.RUNNING, RestApi.URL, RestApi.NO_KEY, RestApi.KEYS)) s.remove(k);
+            }
+        });
 
         Harness.test("a request needs an enabled key unless keys are switched off", () -> {
             SuiteContext ctx = new SuiteContext();

@@ -20,11 +20,23 @@ Use a dedicated test profile and only collect traffic you have permission to rev
 
 `./run.sh --inert` suppresses listener startup. It does not disable every network-capable feature, prevent an extension from running code or replace the project trust choice. Check the listener list before routing a client. A loopback listener can still be reached by other local processes.
 
+## Local REST API
+
+Use the address and port configured for the REST listener. The service expects one matching `Host` header and rejects requests with an `Origin` header, even when an API key is configured. A client that used a different hostname for the same address may now receive HTTP 403.
+
+Keep the listener on loopback and use an API key. Other local processes can send requests without an `Origin` header.
+
 ## The local certificate
 
 When Proxy handles HTTPS, the test client needs to recognise the certificate authority used for that session. With the test client already routed through Proxy, the local pages `http://axiom/cert/der` and `http://axiom/cert/pem` provide the public certificate. The `opensuite` hostname remains an alias. Check that you reached the local proxy and verify the certificate identity before trusting it. Limit trust to the test profile. Remove it when finished.
 
-On systems with an available Secret Service backend the application can protect a persistent store at `~/.opensuite/ca/ca-v1.p12`. When custody is unavailable it can fall back to a session CA. An existing protected store can remain on disk even when the active certificate is temporary. Older installations also have a legacy migration path. Check the current status before assuming last session's certificate still applies.
+Axiom saves the certificate and signing key in `~/.opensuite/ca/ca-v1.p12`. The operating system stores the random password separately. Linux uses Secret Service through `secret-tool`, macOS uses Keychain and Windows uses Credential Manager. The Windows and macOS integrations require a 64-bit runtime with native access available.
+
+Check **CA custody** under **Proxy listeners** and compare the fingerprint with the one you trusted. If the saved CA cannot be opened, Axiom uses a temporary CA for this session and records the reason in **Event log**. Close other copies of Axiom, unlock the credential store and restart. Leave the saved file and credential in place. A missing password cannot be recovered from the certificate.
+
+**Rotate CA certificate** creates a new signing key. For an existing store, rotation and import require its password and keep it unchanged so the file can be replaced atomically. If the password is permanently lost, preserve a private backup and set up a fresh installation. Remove the old certificate from the test profile before trusting a replacement.
+
+Older installations may have a `ca.p12` file protected by a fixed password. Axiom migrates the key and verifies that the new store reopens before removing the old file. If migration fails, the old file stays in place. Keep it private and check the event log before retrying.
 
 Keep private keys and the keystore out of tickets, project exchanges and shared archives. A public certificate and a private signing key serve very different purposes.
 

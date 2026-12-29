@@ -8,7 +8,7 @@ Use Axiom Suite only on traffic and applications you own or have permission to t
 
 Keep the CA private key and project recordings out of support tickets. The public certificate is available through the proxy. A client that trusts this CA can accept certificates signed with its private key.
 
-`CertificateAuthority` uses `V1CertificateCustody` with the desktop Secret Service when available. The protected file is `~/.opensuite/ca/ca-v1.p12` with owner-only permissions on POSIX systems. When the backend is unavailable the desktop can fall back to a session CA while preserving the protected file. Legacy installations have a separate migration path. Check the active certificate before configuring trust.
+`CertificateAuthority` uses `V1CertificateCustody` with Linux Secret Service, macOS Keychain or Windows Credential Manager when available. The protected file is `~/.opensuite/ca/ca-v1.p12` with owner-only permissions on POSIX systems. On an open failure the desktop uses a temporary CA and preserves the existing file and credential. Check the event log and active certificate before configuring trust. See [CA storage and migration](docs/docs/security.md).
 
 ### 2. Desktop listener startup
 
